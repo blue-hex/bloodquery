@@ -82,7 +82,7 @@ jobs:
           Expand-Archive blood.zip toolchain
           (Get-ChildItem toolchain -Recurse -Filter blood.exe | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
           'BLOOD_UI_FORCE_WARP=1' >> $env:GITHUB_ENV
-      - name: Check, test and build
+      - name: Fetch and verify locked packages
         shell: bash
         run: |
           blood version
@@ -121,7 +121,7 @@ jobs:
           cp -R notices LICENSE "$NAME/"
           if [[ "$RUNNER_OS" == Windows ]]; then
             blood build bloodquery.main -o bloodquery.exe
-            clang -O2 tests/driver_test.c winsqlite3.lib -o test-driver.exe
+            clang -O2 -fuse-ld=lld tests/driver_test.c -Xlinker winsqlite3.lib -o test-driver.exe
             ./test-driver.exe test.sqlite
           else
             blood build
