@@ -4,7 +4,15 @@
 
 A free, open-source database client built with [Blood](https://blood-lang.org/). Browse tables, edit cells and run SQL in a native desktop window. SQLite is available immediately. Supported remote clients download on first use.
 
-**[Download for Apple Silicon Macs](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-0.1.0-macOS-arm64-signed.zip)** · [Release notes and checksum](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.0) · [Build from source](#build-from-source)
+| Platform | Download | How to run |
+|---|---|---|
+| Windows x64 | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-v0.1.0-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
+| Linux x64 | [tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-v0.1.0-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
+| macOS Apple Silicon | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-0.1.0-macOS-arm64-signed.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
+
+[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.0) · [Build from source](#build-from-source)
+
+The Windows and Linux previews passed automated tests on Windows Server 2025 and Ubuntu 24.04. Windows uses Direct3D 12. Linux needs a Vulkan driver and the desktop runtime libraries. On Ubuntu 24.04, install missing dependencies with `sudo apt install libsqlite3-0 libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1`.
 
 ![BloodQuery browsing a local demo database](docs/workspace.png)
 
@@ -15,11 +23,11 @@ A free, open-source database client built with [Blood](https://blood-lang.org/).
 3. Start with the built-in SQLite demo. Select **projects**, click a name, edit it and press **Save**. The demo resets when you quit.
 4. To keep changes, open **+ Connection** and choose **New SQLite file** or **SQLite** for an existing database. For remote connections, see the [driver guide](docs/drivers.md).
 
-Blue Hex Software Private Limited signed this preview with Developer ID. Apple notarization was pending at publication. If macOS blocks the app, check the [release notes](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.0) and [Apple’s guidance](https://support.apple.com/en-us/102445) before opening it. Use a test database or read-only credentials when exploring live connections.
+Blue Hex Software Private Limited signed this preview with Developer ID. Apple accepted the notarization submission after publication. The original ZIP does not include a stapled ticket. Use a test database or read-only credentials when exploring live connections.
 
 ## Build from source
 
-BloodQuery uses **Blood 0.0.25** and the dependencies pinned in `package.lock`. Only Apple Silicon macOS has a tested build and published binary. Linux and Windows instructions below are experimental. There is no Intel Mac build.
+BloodQuery uses **Blood 0.0.25** and the dependencies pinned in `package.lock`. There is no Intel Mac build.
 
 ### macOS and Linux prerequisites
 
@@ -56,16 +64,23 @@ open ./BloodQuery.app
 
 ### Build and run on Windows x64 (experimental)
 
-Install Git, LLVM with Clang and LLD, Visual Studio Build Tools with the Desktop development with C++ workload, and a Windows 10 or 11 SDK with WinSQLite3. Follow [Blood’s Windows installation guide](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) using the [0.0.25 Windows x64 compiler ZIP](https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip). Open Developer PowerShell with `blood` on your PATH.
+Install Git for Windows, LLVM with Clang and LLD, Visual Studio Build Tools with the Desktop development with C++ workload, and a Windows 10 or 11 SDK with WinSQLite3. Follow [Blood’s Windows installation guide](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) using the [0.0.25 Windows x64 compiler ZIP](https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip). Open x64 Developer PowerShell with `blood` on your PATH.
 
 ```powershell
 blood version
 git clone https://github.com/blue-hex/bloodquery.git
 Set-Location bloodquery
-blood pkg fetch
-blood build
-.\bloodquery.exe
+& "$env:ProgramFiles\Git\bin\bash.exe" scripts/build-windows.sh
+.\BloodQuery.exe
 ```
+
+Blood 0.0.25 rejects inline assembly in the Windows SDK headers when compiling the desktop UI as an external package. The script stages the verified dependencies as local packages in a temporary workspace and runs the BloodQuery tests before building.
+
+## Windows and Linux releases
+
+The [Desktop releases workflow](https://github.com/blue-hex/bloodquery/actions/workflows/desktop.yml) runs when a GitHub release is published. It checks out the release tag on native x64 runners, checks the dependency lock, runs the application tests and SQLite fixture, then extracts each package and renders the demo. Both builds must pass before GitHub uploads either archive to the release.
+
+To test an existing tag, choose **Run workflow**, enter the tag (for example `v0.1.0`) and leave **Publish** unchecked. To add both archives to a release, enable publishing. Existing assets are never overwritten.
 
 ## Connect
 
@@ -99,7 +114,7 @@ The grid draws up to 100 rows per page. A manual result preview is bounded by 10
 
 ## Scope
 
-This is an early independent implementation. Outstanding work includes live validation for more drivers, multiple concurrent tabs, batch editing, a credential manager, import/export, SSH tunnels, cancellation, a multiline SQL editor and release builds tested on Windows and Linux. There is no claim of TablePlus compatibility or performance parity.
+This is an early independent implementation. Outstanding work includes live validation for more drivers, multiple concurrent tabs, batch editing, a credential manager, import/export, SSH tunnels, cancellation and a multiline SQL editor. There is no claim of TablePlus compatibility or performance parity.
 
 The project license is in LICENSE. Blood and bundled dependency notices are in notices/.
 

@@ -73,4 +73,4 @@ DuckDB accepts an absolute path or `:memory:`. For the other drivers in this sec
 
 Build with `blood build` before running the native tests. `blood test` covers Blood logic and inline edits. `sh scripts/test-driver.sh` runs a SQLite benchmark and persistence tests. `sh scripts/test-adapters.sh` needs the DuckDB shared library. With redis-server in PATH it also tests hiredis against an isolated Unix socket. Set BQ_TEST_NATIVE=1 to verify libpq and the MySQL client load. `sh scripts/test-postgres.sh` uses initdb and pg_ctl for an isolated cluster.
 
-SQLite, PostgreSQL, DuckDB and Redis were exercised on macOS. ClickHouse, libSQL, Elasticsearch and InfluxDB used local HTTP fixtures. Other integrations still require live verification. Linux and Windows builds are unverified.
+SQLite, PostgreSQL, DuckDB and Redis were exercised on macOS. ClickHouse, libSQL, Elasticsearch and InfluxDB used local HTTP fixtures. Other integrations still require live verification. Linux and Windows x64 passed automated builds, SQLite tests and packaged headless rendering. Remote services still need verification on those platforms.
