@@ -2,7 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 blood build
-root=BloodQuery.app/Contents
+app=${BQ_APP_PATH:-BloodQuery.app}
+root="$app/Contents"
 mkdir -p "$root/MacOS"
 cp bloodquery "$root/MacOS/BloodQuery"
 cat > "$root/Info.plist" <<'PLIST'
@@ -20,4 +21,4 @@ PLIST
 mkdir -p "$root/Resources/notices"
 cp notices/* "$root/Resources/notices/"
 cp LICENSE "$root/Resources/"
-codesign --force --sign - BloodQuery.app
+codesign --force --sign - "$app"

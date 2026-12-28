@@ -14,3 +14,4 @@ profiles.json
 .zvec-grep/
 .codegraph/
 .DS_Store
+/dist/

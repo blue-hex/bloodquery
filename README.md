@@ -55,3 +55,9 @@ The grid draws up to 100 rows per page. A manual result preview is bounded by 10
 This is an early independent implementation. Outstanding work includes live validation for more drivers, multiple concurrent tabs, batch editing, a credential manager, import/export, SSH tunnels, cancellation, a multiline SQL editor and release builds tested on Windows and Linux. There is no claim of TablePlus compatibility or performance parity.
 
 The project license is in LICENSE. Blood and bundled dependency notices are in notices/.
+
+## macOS distribution
+
+Run `sh scripts/release-macos.sh --dry-run` to test packaging and local signing without contacting Apple. For distribution, install a Developer ID Application identity with its private key in the login keychain and run `xcrun notarytool store-credentials BloodQuery` interactively. Keep credentials outside this repository. Set `BQ_NOTARY_PROFILE` to select another keychain profile or `BQ_SIGN_ID` to select a specific Developer ID Application fingerprint.
+
+Run `sh scripts/release-macos.sh` to sign, notarize, staple and verify an Apple Silicon ZIP under `dist/`. The hardened runtime allows third-party native database libraries via the library validation exception. Use `--publish` to additionally upload the verified ZIP and checksum to the existing GitHub release matching the package version. This requires a clean checkout and matching tagged application sources. Update the release notes to identify the notarized download after publication.
