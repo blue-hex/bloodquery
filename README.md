@@ -23,7 +23,7 @@ The Windows and Linux previews passed automated tests on Windows Server 2025 and
 3. Start with the built-in SQLite demo. Select **projects**, click a name, edit it and press **Save**. The demo resets when you quit.
 4. To keep changes, open **+ Connection** and choose **New SQLite file** or **SQLite** for an existing database. For remote connections, see the [driver guide](docs/drivers.md).
 
-Blue Hex Software Private Limited signed this preview with Developer ID. Apple accepted the notarization submission after publication. The original ZIP does not include a stapled ticket. Use a test database or read-only credentials when exploring live connections.
+Blue Hex Software Private Limited signed this preview with Developer ID. Apple notarized the app, and the download includes the stapled notarization ticket. Use a test database or read-only credentials when exploring live connections.
 
 ## Build from source
 
