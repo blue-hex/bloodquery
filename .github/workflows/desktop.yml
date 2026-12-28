@@ -59,6 +59,8 @@ jobs:
           curl --retry 3 -fsSL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o gpu.zip
           echo '95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  gpu.zip' | sha256sum -c -
           unzip -q gpu.zip -d gpu
+          curl --retry 3 -fsSL https://raw.githubusercontent.com/gfx-rs/wgpu-native/v29.0.1.1/LICENSE.MIT -o wgpu-native-LICENSE
+          echo 'c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4  wgpu-native-LICENSE' | sha256sum -c -
           sudo cp -r gpu/include/webgpu /usr/local/include/
           sudo cp gpu/lib/libwgpu_native.so /usr/local/lib/
           sudo ldconfig
@@ -102,6 +104,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cp bloodquery /usr/local/lib/libwgpu_native.so "$NAME/"
+          cp "$RUNNER_TEMP/wgpu-native-LICENSE" "$NAME/notices/"
           patchelf --set-rpath '$ORIGIN' "$NAME/bloodquery"
           tar czf "$NAME.tar.gz" "$NAME"
           mkdir smoke
