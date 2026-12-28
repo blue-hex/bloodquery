@@ -6,15 +6,19 @@ A free, open-source database client built with [Blood](https://blood-lang.org/).
 
 | Platform | Download | How to run |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-v0.1.0-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
-| Linux x64 | [tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-v0.1.0-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
-| macOS Apple Silicon | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-0.1.0-macOS-arm64-signed.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
+| Windows x64 | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
+| Linux x64 | [tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
+| macOS Apple Silicon | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-0.1.1-macOS-arm64-notarized.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
 
-[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.0) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.1) · [Build from source](#build-from-source)
 
 The Windows and Linux previews passed automated tests on Windows Server 2025 and Ubuntu 24.04. Windows uses Direct3D 12. Linux needs a Vulkan driver and the desktop runtime libraries. On Ubuntu 24.04, install missing dependencies with `sudo apt install libsqlite3-0 libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1`.
 
 ![BloodQuery browsing a local demo database](docs/workspace.png)
+
+### Add the Linux app icon
+
+Put the extracted folder in its final location and run `./install-launcher.sh` inside it. This registers BloodQuery with your desktop’s app menu for the current user. Run it again if you move or upgrade the folder. The standalone executable also runs without registration.
 
 ## Run on macOS
 
@@ -80,7 +84,7 @@ Blood 0.0.25 rejects inline assembly in the Windows SDK headers when compiling t
 
 The [Desktop releases workflow](https://github.com/blue-hex/bloodquery/actions/workflows/desktop.yml) runs when a GitHub release is published. It checks out the release tag on native x64 runners, checks the dependency lock, runs the application tests and SQLite fixture, then extracts each package and renders the demo. Both builds must pass before GitHub uploads either archive to the release.
 
-To test an existing tag, choose **Run workflow**, enter the tag (for example `v0.1.0`) and leave **Publish** unchecked. To add both archives to a release, enable publishing. Existing assets are never overwritten.
+To test an existing tag, choose **Run workflow**, enter the tag (for example `v0.1.1`) and leave **Publish** unchecked. To add both archives to a release, enable publishing. Existing assets are never overwritten.
 
 ## Connect
 
@@ -117,6 +121,10 @@ The grid draws up to 100 rows per page. A manual result preview is bounded by 10
 This is an early independent implementation. Outstanding work includes live validation for more drivers, multiple concurrent tabs, batch editing, a credential manager, import/export, SSH tunnels, cancellation and a multiline SQL editor. There is no claim of TablePlus compatibility or performance parity.
 
 The project license is in LICENSE. Blood and bundled dependency notices are in notices/.
+
+## App icons
+
+The vector logo is in [docs/brand/bloodquery.svg](docs/brand/bloodquery.svg). The Linux launcher uses it directly. Run `sh scripts/icons.sh` on macOS after updating the 1024px PNG to regenerate the Mac and Windows icon files in `assets/`. Use the packaged Mac app to see the Dock and Finder icon.
 
 ## macOS distribution
 
