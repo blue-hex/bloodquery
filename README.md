@@ -1,26 +1,71 @@
+<img src="docs/brand/bloodquery.svg" width="80" alt="BloodQuery logo">
+
 # BloodQuery
 
-A native, MIT-licensed database client built with Blood 0.0.25. Blood owns the desktop interface, application state and SQL generation. A C bridge runs queries on a background thread. SQLite uses the operating system library. Remote drivers load on demand. No browser engine, account, subscription or feature tiers.
+A free, open-source database client built with [Blood](https://blood-lang.org/). Browse tables, edit cells and run SQL in a native desktop window. SQLite is available immediately. Supported remote clients download on first use.
+
+**[Download for Apple Silicon Macs](https://github.com/blue-hex/bloodquery/releases/download/v0.1.0/BloodQuery-0.1.0-macOS-arm64-signed.zip)** · [Release notes and checksum](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.0) · [Build from source](#build-from-source)
 
 ![BloodQuery browsing a local demo database](docs/workspace.png)
 
-## Run
+## Run on macOS
 
-Install [Blood](https://github.com/anomalyco/blood) and the [native UI prerequisites for your platform](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/ui). From this directory run
+1. On an Apple Silicon Mac (M-series), download the signed ZIP above. The two source archives on GitHub are for developers.
+2. Extract the ZIP, move **BloodQuery.app** to **Applications** and open it. The compiled app runs without installing Blood, Python or Homebrew.
+3. Start with the built-in SQLite demo. Select **projects**, click a name, edit it and press **Save**. The demo resets when you quit.
+4. To keep changes, open **+ Connection** and choose **New SQLite file** or **SQLite** for an existing database. For remote connections, see the [driver guide](docs/drivers.md).
+
+Blue Hex Software Private Limited signed this preview with Developer ID. Apple notarization was pending at publication. If macOS blocks the app, check the [release notes](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.0) and [Apple’s guidance](https://support.apple.com/en-us/102445) before opening it. Use a test database or read-only credentials when exploring live connections.
+
+## Build from source
+
+BloodQuery uses **Blood 0.0.25** and the dependencies pinned in `package.lock`. Only Apple Silicon macOS has a tested build and published binary. Linux and Windows instructions below are experimental. There is no Intel Mac build.
+
+### macOS and Linux prerequisites
+
+- **Apple Silicon macOS** — Install Xcode Command Line Tools 16.3 or newer with `xcode-select --install` if missing. Full Xcode is only needed for distribution tools.
+- **Linux** — Install Git, curl, Clang 19 or newer, SQLite development headers, a Vulkan driver and development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig. Install **wgpu-native v29** and follow [Blood’s Linux UI setup](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/ui#linux-install-wgpu-native-outside-the-system-search-paths) before building. A headless build can pass tests but fail to open a window if the renderer is missing.
+
+If you need the compiler, download the [Blood installer](https://blood-lang.org/install.sh), review it and install the pinned version.
 
 ```sh
+curl -fsSL https://blood-lang.org/install.sh -o blood-install.sh
+sh blood-install.sh --version 0.0.25
+export PATH="$HOME/.blood/bin:$PATH"
+blood version
+```
+
+### Build and run on macOS or Linux
+
+```sh
+git clone https://github.com/blue-hex/bloodquery.git
+cd bloodquery
 blood pkg fetch
 blood build
 ./bloodquery
 ```
 
-On Apple Silicon macOS, run `sh scripts/macos.sh` to produce an ad hoc signed BloodQuery.app. The app opens an ephemeral SQLite demo. Use `./bloodquery --connections` to start with the connection picker.
+Run `./bloodquery --connections` to open the connection picker directly. On Linux, enter an absolute path for SQLite files. After editing source files, run `blood build` again.
 
-| Platform | Build status |
-|---|---|
-| Apple Silicon macOS | Built and rendered locally with Metal. Requires Xcode command line tools. |
-| Linux | Source target, untested. Install SQLite development headers and Blood UI's Vulkan, wgpu-native, text and windowing dependencies. Enter SQLite paths manually. |
-| Windows x64 | Experimental source target, untested. Requires Blood's Windows tools and the Windows SDK with WinSQLite3. |
+On macOS you can also build a local, ad hoc signed app bundle without an Apple Developer account. From the repository root run
+
+```sh
+sh scripts/macos.sh
+open ./BloodQuery.app
+```
+
+### Build and run on Windows x64 (experimental)
+
+Install Git, LLVM with Clang and LLD, Visual Studio Build Tools with the Desktop development with C++ workload, and a Windows 10 or 11 SDK with WinSQLite3. Follow [Blood’s Windows installation guide](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md) using the [0.0.25 Windows x64 compiler ZIP](https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip). Open Developer PowerShell with `blood` on your PATH.
+
+```powershell
+blood version
+git clone https://github.com/blue-hex/bloodquery.git
+Set-Location bloodquery
+blood pkg fetch
+blood build
+.\bloodquery.exe
+```
 
 ## Connect
 
@@ -37,6 +82,8 @@ Select a table and click a non-key cell to edit it directly. **Save** or Cmd/Ctr
 Inline editing targets SQLite, PostgreSQL, CockroachDB, Greenplum, MySQL, MariaDB, DuckDB, SQL Server and Oracle. Other engines use their native command field for writes where supported. The plus buttons for new rows and tables still prepare SQL. Use Structure and Index to inspect metadata. Use Cmd/Ctrl+T to open the command field and Cmd/Ctrl+Enter to run a statement. Commands can commit changes immediately. Saved queries, history and recently opened SQLite files last for the session.
 
 ## Performance and tests
+
+Run these from the repository root after building. The final shell script is for macOS and Linux only.
 
 ```sh
 blood test
@@ -60,4 +107,4 @@ The project license is in LICENSE. Blood and bundled dependency notices are in n
 
 Run `sh scripts/release-macos.sh --dry-run` to test packaging and local signing without contacting Apple. For distribution, install a Developer ID Application identity with its private key in the login keychain and run `xcrun notarytool store-credentials BloodQuery` interactively. Keep credentials outside this repository. Set `BQ_NOTARY_PROFILE` to select another keychain profile or `BQ_SIGN_ID` to select a specific Developer ID Application fingerprint.
 
-Run `sh scripts/release-macos.sh` to sign, notarize, staple and verify an Apple Silicon ZIP under `dist/`. The hardened runtime allows third-party native database libraries via the library validation exception. Use `--publish` to additionally upload the verified ZIP and checksum to the existing GitHub release matching the package version. This requires a clean checkout and matching tagged application sources. Update the release notes to identify the notarized download after publication.
+Run `sh scripts/release-macos.sh` to sign, notarize, staple and verify an Apple Silicon ZIP under `dist/`. The hardened runtime allows third-party native database libraries via the library validation exception. Use `--publish` to additionally upload the verified ZIP to the existing GitHub release matching the package version. This requires a clean checkout and matching tagged application sources. Copy the SHA-256 value from the local `.sha256` file into the release notes alongside the download link.

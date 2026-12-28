@@ -63,6 +63,6 @@ spctl --assess --type execute --verbose=2 "$final"
 mv "$work/$name" dist/
 (cd dist && shasum -a 256 "$name" > "$name.sha256")
 if [ "${1:-}" = --publish ]; then
-    gh release upload "v$version" "dist/$name" "dist/$name.sha256"
+    gh release upload "v$version" "dist/$name"
 fi
 echo "Verified dist/$name"
