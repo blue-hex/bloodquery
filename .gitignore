@@ -11,3 +11,6 @@
 /BloodQuery.app/
 
 profiles.json
+.zvec-grep/
+.codegraph/
+.DS_Store
