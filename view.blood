@@ -1,10 +1,13 @@
 namespace bloodquery
-const PAPER: u32 = 0xffffff
-const PANEL: u32 = 0xf0f0f1
-const INK: u32 = 0x232627
-const MUTED: u32 = 0x62686f
-const LINE: u32 = 0xdedfe1
-const GREEN: u32 = 0x499f35
+const PAPER: u32 = 0x090909
+const PANEL: u32 = 0x141314
+const INK: u32 = 0xe3e1dd
+const MUTED: u32 = 0xaaa4a5
+const LINE: u32 = 0x353133
+const ACCENT: u32 = 0xdc1f3a
+const ON_ACCENT: u32 = 0xffffff
+const HIGHLIGHT: u32 = 0x401720
+const ROSE: u32 = 0xff93ae
 
 fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb,1.0) }
 fn bg(mut v: ui.View<Msg>, rgb: u32) -> ui.StyleId {
@@ -16,9 +19,9 @@ fn font(mut v: ui.View<Msg>, rgb: u32, face: u8 = ui.FACE_REGULAR) -> ui.StyleId
 fn action(mut v: ui.View<Msg>, key: str, label: str, width: f32, move msg: Msg, active: bool = false) {
     let st = v.style(ui.Style {
         font: ui.Font.aligned(12.0,ui.FACE_MEDIUM,.Center)
-        bg: .Some(color(if active { GREEN } else { 0xeaeaec }))
-        color: .Some(color(if active { PAPER } else { INK }))
-        hover_bg: .Some(color(if active { 0x388228 } else { 0xdadadd }))
+        bg: .Some(color(if active { ACCENT } else { 0x262326 }))
+        color: .Some(color(if active { ON_ACCENT } else { INK }))
+        hover_bg: .Some(color(if active { 0xb91630 } else { 0x3c3438 }))
         radius: 5.0
     })
     v.button_box(key,label,.Fixed(width),.Fixed(24.0),st,move msg)
@@ -34,11 +37,11 @@ fn matches(x: str, q: str) -> bool {
 fn sidebar(s: State, mut v: ui.View<Msg>) {
     let dim = font(mut v,MUTED,ui.FACE_MEDIUM)
     let regular = font(mut v,INK,ui.FACE_MONO)
-    let chosen = font(mut v,PAPER,ui.FACE_MONO)
-    let blue = font(mut v,0x489de5,ui.FACE_BOLD)
+    let chosen = font(mut v,ON_ACCENT,ui.FACE_MONO)
+    let table_icon = font(mut v,0xff4258,ui.FACE_BOLD)
     let spec = input(mut v)
     let panel = bg(mut v,PANEL)
-    let selected = v.style(ui.Style { bg: .Some(color(GREEN)), radius: 6.0 })
+    let selected = v.style(ui.Style { bg: .Some(color(ACCENT)), radius: 6.0 })
     let hover = v.style(ui.Style { hover_bg: .Some(color(LINE)), radius: 6.0 })
     v.col("sidebar", ui.Box { w: .Fixed(224.0), h: .Fill, style: panel, gap: 8.0, pad: ui.Insets.all(9.0) }) { mut v =>
         v.row("sections",ui.Box { gap: 3.0 }) { mut v =>
@@ -55,7 +58,7 @@ fn sidebar(s: State, mut v: ui.View<Msg>) {
                     if !matches(s.tables[i],s.search) { continue }
                     let on = s.table == s.tables[i]
                     v.row_ix(i,ui.Box { h: .Fixed(23.0), style: if on { selected } else { hover }, align: .Center, gap: 5.0, pad: ui.Insets.xy(9.0,0.0) }) { mut v =>
-                        v.text("icon","›  ▦",if on { chosen } else { blue })
+                        v.text("icon","›  ▦",if on { chosen } else { table_icon })
                         v.text_box("name",s.tables[i],.Fill,.Fixed(18.0),if on { chosen } else { regular })
                     }
                     v.on_click(.Table(i))
@@ -129,12 +132,12 @@ fn grid(s: State, mut v: ui.View<Msg>, width: f32) {
         available -= col_width(s.grid.names[j])
     }
     let row_style = bg(mut v,PAPER)
-    let zebra = bg(mut v,0xf5f6f6)
-    let selected = bg(mut v,0xe0f1d9)
+    let zebra = bg(mut v,0x111011)
+    let selected = bg(mut v,HIGHLIGHT)
     let header = font(mut v,INK,ui.FACE_SEMIBOLD)
-    let number = font(mut v,0x80878a)
+    let number = font(mut v,0x979094)
     let normal = font(mut v,INK,ui.FACE_MONO)
-    let border = bg(mut v,0xe7e8e9)
+    let border = bg(mut v,0x252225)
     v.row("head",ui.Box { h: .Fixed(28.0),align: .Center,style: row_style }) { mut v =>
         v.text_box("num","   #",.Fixed(42.0),.Fill,number)
         for j in s.col..end {
@@ -178,10 +181,10 @@ fn grid(s: State, mut v: ui.View<Msg>, width: f32) {
 
 fn center(s: State, mut v: ui.View<Msg>, width: f32) {
     let paper = bg(mut v,PAPER)
-    let bar = bg(mut v,0xf5f5f6)
+    let bar = bg(mut v,0x1b191b)
     let ink = font(mut v,INK,ui.FACE_MEDIUM)
     let dim = font(mut v,MUTED)
-    let red = font(mut v,0xa32c21)
+    let red = font(mut v,ROSE)
     let spec = input(mut v)
     v.col("center",ui.Box { h: .Fill, style: paper, gap: 1.0 }) { mut v =>
         v.row("tabs",ui.Box { h: .Fixed(31.0), justify: .Center, align: .Center, style: bar }) { mut v =>
@@ -227,10 +230,10 @@ fn center(s: State, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-fn engine_button(mut v: ui.View<Msg>, name: str, mark: str, rgb: u32, mode: i32) {
-    let hover = v.style(ui.Style { radius: 7.0, hover_bg: .Some(color(0xe5f3dc)) })
-    let circle = v.style(ui.Style { radius: 21.0, bg: .Some(color(rgb)) })
-    let white = v.style(ui.Style { color: .Some(color(PAPER)), font: ui.Font.aligned(18.0,ui.FACE_MEDIUM,.Center) })
+fn engine_button(mut v: ui.View<Msg>, name: str, mark: str, mode: i32) {
+    let hover = v.style(ui.Style { radius: 7.0, hover_bg: .Some(color(HIGHLIGHT)) })
+    let circle = v.style(ui.Style { radius: 21.0, bg: .Some(color(HIGHLIGHT)), border: .Some(color(ACCENT)), border_w: 1.0 })
+    let white = v.style(ui.Style { color: .Some(color(ON_ACCENT)), font: ui.Font.aligned(18.0,ui.FACE_MEDIUM,.Center) })
     let label = font(mut v,INK)
     v.col(name,ui.Box { w: .Fixed(100.0), h: .Fixed(88.0), style: hover, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
         v.row("circle",ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: circle, align: .Center }) { mut v =>
@@ -242,11 +245,11 @@ fn engine_button(mut v: ui.View<Msg>, name: str, mark: str, rgb: u32, mode: i32)
 }
 
 fn dialog(s: State, mut v: ui.View<Msg>) {
-    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x192021,0.21)) })
-    let card = v.style(ui.Style { radius: 14.0,bg: .Some(color(PAPER)),border_w: 1.0,border: .Some(color(0xa9acae)) })
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000,0.66)) })
+    let card = v.style(ui.Style { radius: 14.0,bg: .Some(color(PANEL)),border_w: 1.0,border: .Some(color(0x514347)) })
     let title = font(mut v,INK,ui.FACE_SEMIBOLD)
     let muted = font(mut v,MUTED)
-    let red = font(mut v,0xa32c21)
+    let red = font(mut v,ROSE)
     let spec = input(mut v)
     v.col("shade",ui.Box { h: .Fill,style: shade,align: .Center,justify: .Center }) { mut v =>
         v.col("dialog",ui.Box { w: .Fixed(if s.modal==4 { 650.0 } else { 470.0 }),style: card,gap: 14.0,pad: ui.Insets.all(19.0) }) { mut v =>
@@ -263,7 +266,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     v.row_ix(r,ui.Box { gap: 2.0 }) { mut v =>
                         for i in r*6..std.num.min(r*6+6,found.len()) {
                             let e=ENGINES[found[i]].clone()
-                            engine_button(mut v,e.name,e.mark,e.tint,e.code)
+                            engine_button(mut v,e.name,e.mark,e.code)
                         }
                     }
                 }
@@ -317,14 +320,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let left = s.left && w>740.0
     let right = s.right && w>990.0
     let width = w - (if left { 225.0 } else { 0.0 }) - (if right { 225.0 } else { 0.0 })
-    let toolbar = bg(mut v,0xfafafa)
+    let toolbar = bg(mut v,0x0e0e0e)
     // macOS draws its traffic lights over the full-width content view.
     let leading: f32 = if std.os.target() is .MacOs { 88.0 } else { 10.0 }
     let toolbar_pad = ui.Insets { left: leading, ..ui.Insets.xy(10.0,0.0) }
     let line = bg(mut v,LINE)
-    let addr = font(mut v,0x25351e,ui.FACE_MONO)
-    let chip = v.style(ui.Style { bg: .Some(color(0xdff1ce)),border: .Some(color(0xc3e6a0)),border_w: 1.0,radius: 16.0,
-        font: ui.Font.sized(12.0,ui.FACE_MONO),color: .Some(color(0x25351e)),pad: ui.Insets.xy(12.0,4.0) })
+    let addr = font(mut v,0xfff3ec,ui.FACE_MONO)
+    let chip = v.style(ui.Style { bg: .Some(color(0x281217)),border: .Some(color(0x862337)),border_w: 1.0,radius: 16.0,
+        font: ui.Font.sized(12.0,ui.FACE_MONO),color: .Some(color(0xfff3ec)),pad: ui.Insets.xy(12.0,4.0) })
     v.stack("window",ui.Box.fill()) { mut v =>
         v.col("app",ui.Box { h: .Fill, gap: 1.0,style: line }) { mut v =>
             v.row("toolbar",ui.Box { h: .Fixed(46.0), gap: 6.0,style: toolbar,align: .Center,pad: toolbar_pad }) { mut v =>

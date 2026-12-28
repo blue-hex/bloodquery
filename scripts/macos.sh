@@ -11,14 +11,17 @@ cat > "$root/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>org.bloodquery.desktop</string>
 <key>CFBundleName</key><string>BloodQuery</string>
+<key>CFBundleIconFile</key><string>BloodQuery.icns</string>
+<key>NSRequiresAquaSystemAppearance</key><false/>
 <key>CFBundleExecutable</key><string>BloodQuery</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.1.1</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 mkdir -p "$root/Resources/notices"
 cp notices/* "$root/Resources/notices/"
+cp assets/BloodQuery.icns "$root/Resources/"
 cp LICENSE "$root/Resources/"
 codesign --force --sign - "$app"

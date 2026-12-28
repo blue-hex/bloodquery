@@ -7,11 +7,11 @@ root="$PWD"
 blood pkg fetch
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp -R *.blood *.h driver.c native package.lock "$stage/"
+cp -R *.blood *.h driver.c native assets package.lock "$stage/"
 cd "$stage"
 cache="$(cygpath -u "$LOCALAPPDATA")/blood/cache/v1/pkgs"
 mkdir app
-cp -R *.blood *.h driver.c native app/
+cp -R *.blood *.h driver.c native assets app/
 printf 'Workspace { members: ["app",' > workspace.blood
 awk -F'"' '/hash: "blake3:/{h=substr($2,8)} /path: "pkg\//{print h,$2}' package.lock | while read -r hash dir; do
   mkdir -p "$dir"

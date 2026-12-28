@@ -19,6 +19,8 @@ env:
   BLOOD_CPU: x86-64
 jobs:
   build:
+    # A prerelease may already contain the verified workflow artifacts.
+    if: github.event_name != 'release' || !contains(github.event.release.assets.*.name, format('BloodQuery-{0}-windows-x64.zip', github.event.release.tag_name)) || !contains(github.event.release.assets.*.name, format('BloodQuery-{0}-linux-x64.tar.gz', github.event.release.tag_name))
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +101,7 @@ jobs:
           cache="$(cygpath -u "$LOCALAPPDATA")/blood/cache/v1/pkgs"
           mkdir app
           cp -R *.blood *.h driver.c native app/
+          if [[ -d assets ]]; then cp -R assets app/; fi
           printf 'Workspace { members: ["app",' > workspace.blood
           awk -F'"' '/hash: "blake3:/{h=substr($2,8)} /path: "pkg\//{print h,$2}' package.lock | while read -r hash dir; do
             mkdir -p "$dir"
@@ -131,12 +134,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cp bloodquery /usr/local/lib/libwgpu_native.so "$NAME/"
+          if [[ -f scripts/install-launcher.sh ]]; then
+            cp scripts/install-launcher.sh docs/brand/bloodquery.svg "$NAME/"
+          fi
           cp "$RUNNER_TEMP/wgpu-native-LICENSE" "$NAME/notices/"
           patchelf --set-rpath '$ORIGIN' "$NAME/bloodquery"
           tar czf "$NAME.tar.gz" "$NAME"
           mkdir smoke
           tar xzf "$NAME.tar.gz" -C smoke
           cd "smoke/$NAME"
+          if [[ -f install-launcher.sh ]]; then
+            export XDG_DATA_HOME="$RUNNER_TEMP/launcher"
+            ./install-launcher.sh
+            cmp bloodquery.svg "$XDG_DATA_HOME/icons/hicolor/scalable/apps/bloodquery.svg"
+            grep -Fx 'Icon=bloodquery' "$XDG_DATA_HOME/applications/bloodquery.desktop"
+          fi
           ldd ./bloodquery | tee deps
           test "$(realpath "$(awk '/libwgpu_native.so =>/{print $3}' deps)")" = "$PWD/libwgpu_native.so"
           ./bloodquery --headless-render demo.png --frames 2
@@ -149,6 +161,13 @@ jobs:
           Compress-Archive -Path "$env:NAME" -DestinationPath "$env:NAME.zip"
           Expand-Archive "$env:NAME.zip" smoke
           Set-Location "smoke\$env:NAME"
+          if (Test-Path "$env:GITHUB_WORKSPACE\assets\BloodQuery.ico") {
+            Add-Type -AssemblyName System.Drawing
+            $icon = [Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path .\BloodQuery.exe).Path)
+            $bmp = $icon.ToBitmap()
+            $pixel = $bmp.GetPixel([int]($bmp.Width/2), [int]($bmp.Height*0.4))
+            if ($pixel.R -lt 170 -or $pixel.G -gt 90) { throw 'Missing crimson BloodQuery icon' }
+          }
           $p = Start-Process .\BloodQuery.exe -ArgumentList '--headless-render demo.png --frames 2' -Wait -PassThru
           if ($p.ExitCode -ne 0 -or !(Get-Item demo.png).Length) { throw 'Packaged app failed to render' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
