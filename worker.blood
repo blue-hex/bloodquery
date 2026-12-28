@@ -1,0 +1,146 @@
+namespace bloodquery
+
+// Executed only in --driver-worker. The database and its native client
+// belong to this session until the parent closes the private pipe.
+extern service Native {
+    fn next_request() -> i32 = "bq_next";
+    fn input(which:i32,mut out:[u8]) -> u64 = "bq_input";
+    fn arg(slot:i32,value:[u8]) = "bq_arg";
+    fn call(op:i32) -> i32 = "bq_call";
+    fn more() = "bq_more";
+    fn grid(cols:u64,rows:u64) = "bq_grid";
+    fn add(value:[u8]) = "bq_add";
+    fn flush(message:[u8]) = "bq_flush";
+    fn close() = "bq_close_native";
+}
+struct Session {
+    code:i32 = 0
+    name:str = ""
+    config:str = "{}"
+    tokens:Vec<str> = []
+}
+struct Problem { message:str }
+fn reject(message:str) fails { Problem } { fail Problem { message:message.clone() } }
+fn incoming(i:i32) -> str needs { Native } fails { Problem } {
+    let empty:Vec<u8>=[]
+    let n=Native.input(i,mut empty.items.slice_mut(0,0))
+    let buf=Vec.filled<u8>(n,0)
+    let _=Native.input(i,mut buf.items.slice_mut(0,n))
+    let value:Option<str> = try std.text.from_utf8(buf)
+    let .Some(s)=value else { fail Problem { message:"Expected UTF-8 text" } }
+    move s
+}
+fn invoke(op:i32) -> str needs { Native } fails { Problem } {
+    if Native.call(op)<0 { fail Problem { message:incoming(3)? } }
+    incoming(2)?
+}
+fn raw(c:std.json.Cursor) -> str fails { std.json.Bad } {
+    std.text.from_utf8_slice(c.raw()?) ?? ""
+}
+fn display(c:std.json.Cursor) -> str fails { std.json.Bad } {
+    c.as_str() ?? raw(c)?
+}
+fn emit(names:Vec<str>, rows:Vec<Vec<str>>) needs { Native } {
+    Native.grid(names.len(),rows.len())
+    for name in names { Native.add(name) }
+    for row in rows { for value in row { Native.add(value) } }
+}
+fn single_column(name:str,values:Vec<str>) needs { Native } {
+    Native.grid(1,values.len())
+    Native.add(name)
+    for value in values { Native.add(value) }
+}
+fn field_list(data:std.json.Cursor,key:str) -> Vec<str> fails { std.json.Bad } {
+    let cursor=data
+    let out:Vec<str>=[]
+    while cursor.next_elem()? is .Some(item) {
+        if key.is_empty() { out.push(display(item)?) }
+        else { out.push(display(item.field(key)?)?) }
+    }
+    move out
+}
+fn objects(data:std.json.Cursor) needs { Native } fails { std.json.Bad, Problem } {
+    let names:Vec<str>=[]
+    let rows:Vec<Vec<str>>=[]
+    let count:u64=0
+    let it=data
+    while it.next_elem()? is .Some(item) {
+        let obj=item
+        while obj.next_field()? is .Some(field) {
+            let key=field.key_str()?
+            if !names.contains(key) { names.push(move key) }
+            if names.len()>2048 { reject("Too many fields")? }
+        }
+        count+=1
+        if count>10000 || names.len()*(count+1)>65536 { reject("Narrow the result set")? }
+    }
+    it=data
+    while it.next_elem()? is .Some(item) {
+        let row:Vec<str>=[]
+        for key in names {
+            if item.get_field(key)? is .Some(x) { row.push(display(x)?) }
+            else { row.push("") }
+        }
+        rows.push(move row)
+    }
+    emit(names,rows)
+}
+fn opt(s:Session,key:str) -> str needs { std.sys.Env } {
+    let c=std.json.Cursor.new(s.config)
+    let variable=c.str_or("${key}_env","") ?? ""
+    if !variable.is_empty() { return std.sys.Env.var(variable) ?? "" }
+    c.str_or(key,"") ?? ""
+}
+fn required(s:Session,key:str) -> str needs { std.sys.Env } fails { Problem } {
+    let x=opt(s,key)
+    if x.is_empty() { reject("Missing profile setting: $key")? }
+    move x
+}
+fn init_session(code:i32) -> Session needs { Native,std.sys.Env,std.sys.Fs } fails { Problem,std.json.Bad } {
+    let name=incoming(0)?
+    if code==16 { return Session {code:code,name:move name} }
+    let home=std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    let path=std.path.join(home,".bloodquery/profiles.json")
+    let file=std.sys.Fs.read_text(path) ?? "{}"
+    let root=std.json.Cursor.new(file)
+    let .Some(profile)=root.get_field(name)? else { fail Problem {message:"Unknown profile. Check ~/.bloodquery/profiles.json"} }
+    let kinds=["sqlserver","oracle","vertica","duckdb","libsql","d1","clickhouse","bigquery","athena","snowflake","cassandra","mongodb","redis","elasticsearch","influxdb","dynamodb"]
+    if code<13 || code>28 || profile.field("engine")?.as_str()? != kinds[(code-13).to_u64()] { reject("Wrong engine for this profile")? }
+    Session {code:code,name:move name,config:raw(profile)?}
+}
+fn dispatch_request(mut s:Session, code:i32) needs { Native,std.sys.Env,std.sys.Fs } fails { Problem,std.json.Bad } {
+    let input=if code>0 { "{\"op\":\"catalog\"}" } else { incoming(1)? }
+    if code>0 { s=init_session(code)? }
+    let req=std.json.Cursor.new(input)
+    let op=req.field("op")?.as_str()?
+    let table=req.str_or("table","")?
+    let page=req.u64_or("page",0)?
+    if s.code==25 { redis_request(mut s,req,op,page)? }
+    else if s.code==24 { mongo_request(s,req,op,table,page)? }
+    else if s.code>=26 || s.code==20 || s.code==21 { cloud_request(mut s,req,op,table,page)? }
+    else {
+        let q=plan_query(s,req,op,table,page)?
+        if s.code>=17 && s.code<=19 { sql_http(s,q)? }
+        else {
+            let local=s.code==16
+            Native.arg(0,if local { s.name.clone() } else { required(s,"connection")? })
+            Native.arg(1,q)
+            Native.arg(2,op)
+            let _=invoke(if local {1} else {2})?
+        }
+    }
+}
+fn run_worker() -> u8 needs { Native,std.sys.Env,std.sys.Fs } {
+    let s=Session {}
+    defer Native.close()
+    loop {
+        let code=Native.next_request()
+        if code<0 { break }
+        dispatch_request(mut s,code) catch {
+            Problem { message } => { Native.flush(message); continue }
+            std.json.Bad { .. } => { Native.flush("Invalid profile, command or server response"); continue }
+        }
+        Native.flush("")
+    }
+    0
+}

@@ -1,0 +1,87 @@
+namespace bloodquery
+
+fn catalog_sql(code:i32) -> str {
+    match code {
+        13 => "SELECT t.TABLE_NAME,'',COALESCE((SELECT '['+STRING_AGG(QUOTENAME(STRING_ESCAPE(k.COLUMN_NAME,'json'),CHAR(34)),',')+']' FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS p ON k.CONSTRAINT_NAME=p.CONSTRAINT_NAME AND k.TABLE_SCHEMA=p.TABLE_SCHEMA WHERE k.TABLE_NAME=t.TABLE_NAME AND k.TABLE_SCHEMA=t.TABLE_SCHEMA AND p.CONSTRAINT_TYPE='PRIMARY KEY'),'[]') FROM INFORMATION_SCHEMA.TABLES t WHERE t.TABLE_SCHEMA=SCHEMA_NAME() ORDER BY 1"
+        14 => "SELECT t.table_name, 'key', COALESCE((SELECT JSON_ARRAYAGG(k.column_name ORDER BY k.position) FROM user_cons_columns k JOIN user_constraints c ON k.constraint_name=c.constraint_name WHERE c.constraint_type='P' AND k.table_name=t.table_name),'[]') FROM user_tables t UNION SELECT view_name,'key','[]' FROM user_views ORDER BY 1"
+        15 => "SELECT table_name FROM v_catalog.tables WHERE table_schema=current_schema() ORDER BY 1"
+        16 => "SELECT t.table_name, '', COALESCE(to_json(c.constraint_column_names),'[]') FROM information_schema.tables t LEFT JOIN duckdb_constraints() c ON c.table_name=t.table_name AND c.schema_name=t.table_schema AND c.database_name=t.table_catalog AND c.constraint_type='PRIMARY KEY' WHERE t.table_schema=current_schema() AND t.table_catalog=current_database() ORDER BY 1 LIMIT 10001"
+        19 => "SHOW TABLES"
+        22 => "SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() ORDER BY 1"
+        23 => "SELECT table_name FROM system_schema.tables WHERE keyspace_name=currentKeyspace()"
+        _ => "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    }
+}
+fn qualified_name(code:i32,table:str) -> str {
+    if code==13 { return "[${table.replace("]","]]")}]" }
+    if code==19 || code==20 { return tick(table.replace("\\","\\\\")) }
+    ident(table)
+}
+fn change_sql(code:i32,req:std.json.Cursor,table:str) -> str fails { Problem,std.json.Bad } {
+    let edit=req.decode<Change>()?
+    if !(code==13 || code==14 || code==16) || edit.keys.is_empty() || edit.keys.len()!=edit.values.len() || edit.keys.contains(edit.field) {
+        reject("Invalid primary key")?
+    }
+    let terms:Vec<str>=[]
+    for i in 0..edit.keys.len() {
+        terms.push("${qualified_name(code,edit.keys[i])}=${literal(edit.values[i])}")
+    }
+    let field=qualified_name(code,edit.field)
+    let check=if code==16 { "CAST($field AS VARCHAR)" } else { field.clone() }
+    terms.push("$check=${literal(edit.before)}")
+    let value=if edit.make_null { "NULL" } else { literal(edit.after) }
+    let suffix=if code==16 { " RETURNING 1" } else { "" }
+    "UPDATE $table SET $field=$value WHERE ${std.text.join(terms," AND ")}$suffix"
+}
+fn plan_query(s:Session,req:std.json.Cursor,op:str,table:str,page:u64) -> str needs { std.sys.Env } fails { Problem,std.json.Bad } {
+    let code=s.code
+    if op=="query" { return req.field("sql")?.as_str()? }
+    if code==23 {
+        let ks=required(s,"keyspace")?
+        let cond="keyspace_name=${literal(ks)}"
+        if op=="catalog" { return "SELECT table_name FROM system_schema.tables WHERE $cond" }
+        if op=="structure" || op=="index" {
+            let source=if op=="structure" { "columns" } else { "indexes" }
+            return "SELECT * FROM system_schema.$source WHERE $cond AND table_name=${literal(table)}"
+        }
+        if page>0 { reject("Use a partition or clustering key in CQL for further results.")? }
+        return "SELECT * FROM ${ident(ks)}.${ident(table)} LIMIT 100"
+    }
+    if op=="catalog" { return catalog_sql(code) }
+    let t=qualified_name(code,table)
+    let name=if code==19 { literal(table.replace("\\","\\\\")) } else { literal(table) }
+    if op=="update" { return change_sql(code,req,t)? }
+    if op=="structure" {
+        return match code {
+            13 => "SELECT column_name,data_type,is_nullable FROM information_schema.columns WHERE table_schema=SCHEMA_NAME() AND table_name=$name"
+            14 => "SELECT column_name,data_type,nullable FROM user_tab_columns WHERE table_name=$name"
+            15 => "SELECT column_name,data_type FROM v_catalog.columns WHERE table_schema=current_schema() AND table_name=$name"
+            17 => "PRAGMA table_info($name)"
+            18 => "PRAGMA table_info($name)"
+            22 => "DESCRIBE TABLE $t"
+            _ => "DESCRIBE $t"
+        }
+    }
+    if op=="index" {
+        return match code {
+            13 => "SELECT name,type_desc FROM sys.indexes WHERE object_id=OBJECT_ID(${literal(t)})"
+            14 => "SELECT index_name,column_name FROM user_ind_columns WHERE table_name=$name"
+            16 => "SELECT index_name,sql FROM duckdb_indexes() WHERE schema_name=current_schema() AND table_name=$name"
+            17 => "PRAGMA index_list($name)"
+            18 => "PRAGMA index_list($name)"
+            19 => "SELECT name,expr FROM system.data_skipping_indices WHERE database=currentDatabase() AND table=$name"
+            _ => "SELECT 'No conventional index listing for this engine' AS information"
+        }
+    }
+    let sort=req.u64_or("sort",0)?
+    let q="SELECT * FROM $t"
+    if sort>0 {
+        q.push(" ORDER BY $sort")
+        if req.bool_or("desc",false)? { q.push(" DESC") }
+    } else if code==13 { q.push(" ORDER BY (SELECT NULL)") }
+    let offset=page*100
+    if code==13 || code==14 { q.push(" OFFSET $offset ROWS FETCH NEXT 101 ROWS ONLY") }
+    else if code==21 { q.push(" OFFSET $offset LIMIT 101") }
+    else { q.push(" LIMIT 101 OFFSET $offset") }
+    move q
+}

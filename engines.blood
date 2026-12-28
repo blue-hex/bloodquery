@@ -1,0 +1,84 @@
+namespace bloodquery
+
+// Codes are stable across Blood, the C bridge and the native driver worker.
+struct Engine {
+    code: i32
+    name: str
+    mark: str
+    tint: u32
+}
+const ENGINES: [Engine; 23] = [
+    Engine { code:2,name:"PostgreSQL",mark:"Pg",tint:0x008ad8 },
+    Engine { code:10,name:"Redshift",mark:"Rs",tint:0x205b97 },
+    Engine { code:8,name:"MySQL",mark:"Ms",tint:0xf79522 },
+    Engine { code:9,name:"MariaDB",mark:"Ma",tint:0x2798a6 },
+    Engine { code:13,name:"SQL Server",mark:"Ss",tint:0x8596a6 },
+    Engine { code:23,name:"Cassandra",mark:"Cs",tint:0x333333 },
+    Engine { code:19,name:"ClickHouse",mark:"Ch",tint:0xc8ab00 },
+    Engine { code:20,name:"BigQuery",mark:"Bq",tint:0x447ceb },
+    Engine { code:28,name:"DynamoDB",mark:"Dn",tint:0x135b9f },
+    Engine { code:21,name:"Athena",mark:"At",tint:0xf39839 },
+    Engine { code:27,name:"InfluxDB",mark:"In",tint:0x060c50 },
+    Engine { code:26,name:"Elasticsearch",mark:"Es",tint:0x00aeb1 },
+    Engine { code:17,name:"LibSQL",mark:"Ls",tint:0x2db190 },
+    Engine { code:18,name:"Cloudflare D1",mark:"D1",tint:0xe98337 },
+    Engine { code:24,name:"MongoDB",mark:"Mg",tint:0x097543 },
+    Engine { code:22,name:"Snowflake",mark:"Nf",tint:0x1ab1e6 },
+    Engine { code:25,name:"Redis",mark:"Re",tint:0xb51a00 },
+    Engine { code:6,name:"SQLite",mark:"Sl",tint:0x8924ed },
+    Engine { code:16,name:"DuckDB",mark:"Du",tint:0x111111 },
+    Engine { code:14,name:"Oracle",mark:"Oc",tint:0xe90a00 },
+    Engine { code:11,name:"CockroachDB",mark:"Cr",tint:0x55a90b },
+    Engine { code:12,name:"Greenplum",mark:"Gp",tint:0x73a908 },
+    Engine { code:15,name:"Vertica",mark:"Ve",tint:0x002b50 },
+]
+fn engine_name(code: i32) -> str {
+    for e in ENGINES { if e.code==code { return e.name.clone() } }
+    "SQLite"
+}
+fn pg_wire(code: i32) -> bool { code==2 || code==7 || (code>=10 && code<=12) }
+fn native_mode(code: i32) -> i32 {
+    if code==9 { return 8 }
+    if code>=10 && code<=12 { return 2 }
+    code
+}
+fn hint_for(code: i32) -> str {
+    if code==16 { return "DuckDB file path or :memory:" }
+    if code>=13 { return "Profile name in ~/.bloodquery/profiles.json" }
+    if code==7 { return "Database name" }
+    if code==8 || code==9 { return "Database name · uses [bloodquery] in your client config" }
+    if pg_wire(code) { return "libpq connection string · use .pgpass for passwords" }
+    "Absolute path to the database file"
+}
+fn prompt(code: i32) -> str {
+    if code==24 { return "MongoDB command JSON" }
+    if code==25 { return "Redis command" }
+    if code==26 { return "Search JSON" }
+    if code==27 { return "Flux" }
+    if code==28 { return "PartiQL" }
+    if code==23 { return "CQL" }
+    "SQL"
+}
+@derive(std.Json)
+struct Request {
+    op: str
+    table: str
+    page: u64
+    sort: u64
+    desc: bool
+    sql: str
+}
+fn command(s: State, op: str, query: str = "") -> str {
+    std.json.encode(Request { op:op.clone(),table:s.table.clone(),page:s.page,sort:s.sort,desc:s.desc,sql:query.clone() })
+}
+fn initial_query(s: State) -> str {
+    if s.engine==25 { return "PING" }
+    if s.engine==24 { return "{\"ping\":1}" }
+    if s.engine==26 { return "{\"size\":10}" }
+    if s.engine==27 { return "buckets()" }
+    if s.table.is_empty() { return "" }
+    let name = if s.engine==19 || s.engine==20 { tick(s.table) } else { target(s) }
+    if s.engine==13 { return "SELECT TOP 100 * FROM $name" }
+    if s.engine==14 { return "SELECT * FROM $name FETCH FIRST 100 ROWS ONLY" }
+    "SELECT * FROM $name LIMIT 100"
+}

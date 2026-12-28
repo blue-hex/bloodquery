@@ -1,0 +1,174 @@
+namespace bloodquery
+
+fn encoded(x:str) -> str {
+    let s=""
+    for i in 0..x.len() { s.push("%"); std.text.push_hex_u64_upper(mut s,x.byte(i).to_u64(),2) }
+    move s
+}
+fn endpoint(s:Session) -> str needs { std.sys.Env } fails { Problem } {
+    let url=required(s,"url")?
+    if s.code==17 && url.starts_with("libsql://") { return url.replace("libsql://","https://") }
+    if url.contains("@") || url.contains("\\") { reject("Use a separate credential setting")? }
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") && !url.starts_with("http://localhost:") {
+        reject("Use HTTPS or loopback HTTP")?
+    }
+    if url.ends_with("/") { return url[0..url.len()-1].clone() }
+    move url
+}
+fn http(url:str,body:str,headers:Vec<str>,sign:str="",credentials:str="") -> str needs { Native } fails { Problem } {
+    Native.arg(0,url)
+    Native.arg(1,body)
+    for i in 0..5 { Native.arg((i+2).to_i32(),headers.get_cloned(i) ?? "") }
+    Native.arg(7,sign)
+    Native.arg(8,credentials)
+    invoke(3)?
+}
+fn js(x:str) -> str { std.json.encode(x) }
+fn bearer(s:Session) -> str needs { std.sys.Env } fails { Problem } {
+    "Authorization: Bearer ${required(s,"token")?}"
+}
+fn matrix(data:std.json.Cursor,names:Vec<str>,key:str) needs { Native } fails { std.json.Bad,Problem } {
+    let c=data
+    let rows:Vec<Vec<str>>=[]
+    while c.next_elem()? is .Some(row) {
+        let fields=if key=="v" { row.field("f")? } else if key=="VarCharValue" { row.field("Data")? } else { row }
+        let values:Vec<str>=[]
+        while fields.next_elem()? is .Some(value) {
+            if key.is_empty() { values.push(display(value)?) }
+            else if value.get_field(key)? is .Some(inner) { values.push(display(inner)?) }
+            else { values.push("NULL") }
+        }
+        if values.len()!=names.len() { reject("Unexpected column count")? }
+        rows.push(move values)
+        if rows.len()>10000 || rows.len()*names.len()>65536 { reject("Narrow the query")? }
+    }
+    emit(names,rows)
+}
+fn sql_http(s:Session,q:str) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    if s.code==19 {
+        let user=opt(s,"user")
+        let db=opt(s,"database")
+        let url="${endpoint(s)?}/?default_format=JSONCompact&database=${if db.is_empty() { "default" } else { encoded(db) }}"
+        let headers:Vec<str>=["Content-Type: text/plain","X-ClickHouse-User: ${if user.is_empty() { "default" } else { user.clone() }}","X-ClickHouse-Key: ${opt(s,"password")}"]
+        let reply=http(url,q,headers)?
+        if reply.trim().is_empty() { return }
+        let root=std.json.Cursor.new(reply)
+        matrix(root.field("data")?,field_list(root.field("meta")?,"name")?,"")?
+    } else if s.code==18 {
+        let url="https://api.cloudflare.com/client/v4/accounts/${encoded(required(s,"account")?)}/d1/database/${encoded(required(s,"database")?)}/query"
+        let reply=http(url,"{\"sql\":${js(q)}}",["Content-Type: application/json",bearer(s)?])?
+        let root=std.json.Cursor.new(reply)
+        if !root.bool_or("success",false)? { reject("D1 query failed")? }
+        objects(root.field("result")?.index(0)?.field("results")?)?
+    } else {
+        let body="{\"requests\":[{\"type\":\"execute\",\"stmt\":{\"sql\":${js(q)}}},{\"type\":\"close\"}]}"
+        let reply=http("${endpoint(s)?}/v2/pipeline",body,["Content-Type: application/json",bearer(s)?])?
+        let item=std.json.Cursor.new(reply).field("results")?.index(0)?
+        if item.get_field("error")? is .Some(err) { reject(err.str_or("message","LibSQL query failed")?)? }
+        let r=item.field("response")?.field("result")?
+        matrix(r.field("rows")?,field_list(r.field("cols")?,"name")?,"value")?
+    }
+}
+fn redis_words(q:str) -> str fails { Problem } {
+    let words:Vec<str>=[]
+    let part=std.bytes.Bytes.new()
+    let quote:u8=0
+    let escaped=false
+    let active=false
+    for i in 0..q.len() {
+        let ch=q.byte(i)
+        if ch==10 || ch==13 { reject("One Redis command at a time")? }
+        if escaped { part.push_byte(ch);escaped=false }
+        else if ch==92 { escaped=true;active=true }
+        else if quote!=0 {
+            if ch==quote { quote=0 } else { part.push_byte(ch) }
+        } else if ch==34 || ch==39 { quote=ch;active=true }
+        else if ch==32 || ch==9 {
+            if active { words.push(part.to_str() ?? "");part.clear();active=false }
+        } else { part.push_byte(ch);active=true }
+    }
+    if quote!=0 || escaped { reject("Unclosed Redis argument")? }
+    if active { words.push(part.to_str() ?? "") }
+    if words.is_empty() { reject("Enter a Redis command")? }
+    std.text.join(words,"\n")
+}
+fn redis_request(mut s:Session,req:std.json.Cursor,op:str,page:u64) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    if op=="catalog" {
+        let url=required(s,"url")?
+        if url.starts_with("unix://") {
+            Native.arg(0,url[7..url.len()])
+            Native.arg(1,"0")
+        } else {
+            if !url.starts_with("redis://") || url.contains("@") { reject("Use redis://host:port/db with separate user and password settings")? }
+            let parts=url[8..url.len()].clone().split("/")
+            let host=parts[0].split(":")
+            Native.arg(0,host[0])
+            Native.arg(1,host.get_cloned(1) ?? "6379")
+            let secret=opt(s,"password")
+            if !secret.is_empty() {
+                let user=opt(s,"user")
+                Native.arg(2,if user.is_empty() { "AUTH\n$secret" } else { "AUTH\n$user\n$secret" })
+                let _=invoke(4)?
+            }
+            if parts.len()>1 && !parts[1].is_empty() {
+                Native.arg(2,"SELECT\n${parts[1]}")
+                let _=invoke(4)?
+            }
+        }
+        Native.arg(2,"PING")
+        let _=invoke(4)?
+        single_column("name",["Keys"])
+    } else if op=="data" {
+        redis_page(mut s,page)?
+    } else {
+        Native.arg(2,if op=="query" { redis_words(req.field("sql")?.as_str()?)? } else { "INFO\nkeyspace" })
+        let reply=invoke(4)?
+        single_column("result",[display(std.json.Cursor.new(reply))?])
+    }
+}
+fn mongo_request(s:Session,req:std.json.Cursor,op:str,table:str,page:u64) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    let cmd=if op=="catalog" { "{\"listCollections\":1,\"nameOnly\":true}" }
+        else if op=="index" { "{\"listIndexes\":${js(table)}}" }
+        else if op=="query" { req.field("sql")?.as_str()? }
+        else { "{\"find\":${js(table)},\"sort\":{\"_id\":1},\"skip\":${page*100},\"limit\":${if op=="structure" { "1" } else { "101" }},\"singleBatch\":true}" }
+    Native.arg(0,required(s,"uri")?)
+    Native.arg(1,required(s,"database")?)
+    Native.arg(2,cmd)
+    let reply=invoke(5)?
+    let root=std.json.Cursor.new(reply)
+    if root.get_field("cursor")? is .Some(cursor) {
+        let data=cursor.field("firstBatch")?
+        if op=="catalog" { single_column("name",field_list(data,"name")?) }
+        else { objects(data)? }
+    } else { single_column("result",[reply.clone()]) }
+}
+
+fn redis_page(mut s:Session,page:u64) needs { Native } fails { Problem,std.json.Bad } {
+    if page==0 { s.tokens=["0:0"] }
+    let token=s.tokens.get_cloned(page) ?? "0:0"
+    let parts=token.split(":")
+    let cursor=parts[0].clone()
+    let skip=std.num.parse_u64(parts[1]) ?? 0
+    let values:Vec<str>=[]
+    let continuation=""
+    for _ in 0..128 {
+        Native.arg(2,"SCAN\n$cursor\nCOUNT\n100")
+        let reply=invoke(4)?
+        let root=std.json.Cursor.new(reply)
+        let keys=field_list(root.index(1)?,"")?
+        let next=root.index(0)?.as_str()?
+        for i in std.num.min(skip,keys.len())..keys.len() {
+            if values.len()==100 { continuation="$cursor:$i"; break }
+            values.push(keys[i].clone())
+        }
+        if !continuation.is_empty() || next=="0" { break }
+        cursor=next.clone()
+        skip=0
+        if values.len()==100 { continuation="$cursor:0"; break }
+    }
+    if !continuation.is_empty() {
+        if s.tokens.len()==page+1 { s.tokens.push(move continuation) }
+        Native.more()
+    }
+    single_column("key",values)
+}

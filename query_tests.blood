@@ -1,0 +1,122 @@
+namespace bloodquery
+test "quoted identifiers and filter values" {
+    let s = State { table: "my\"table", filter: "a'b", filtering: true, grid: Grid { names: ["name"] } }
+    assert statement(s) == "SELECT * FROM \"my\"\"table\" WHERE CAST(\"name\" AS TEXT) LIKE '%a''b%' LIMIT 101 OFFSET 0"
+}
+test "paged sorting" {
+    let s = State { table: "users", page: 2, sort: 2, desc: true }
+    assert statement(s) == "SELECT * FROM \"users\" ORDER BY 2 DESC LIMIT 101 OFFSET 200"
+}
+test "dialect metadata" {
+    let s = State { mode: 2, table: "users" }
+    assert statement(s) == "PRAGMA index_list('users')"
+    s.pg = true
+    assert statement(s).contains("pg_indexes")
+}
+fn drain(mut s: State,mut c: ui.Cmds<Msg>) needs { Driver } {
+    while s.pending!=0 {
+        if Driver.ready()!=0 { finish(mut s,mut c) }
+    }
+}
+
+test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
+    provide { Driver, ui.desktop.DesktopSys } {
+        Driver.demo()
+        let demo = result(true)
+        assert demo.names.len()==5 && demo.more && demo.rows.len()==100
+        assert demo.rows[0][1]=="Atlas 001"
+        assert demo.rows[0][4]=="2026-12-28 10:47:00"
+        let s = State {}
+        let c = ui.Cmds.new<Msg>()
+        update(mut s,.Refresh,mut c)
+        drain(mut s,mut c)
+        assert s.error.is_empty()
+        assert seek_key(s)=="id"
+        assert s.grid.rows[0][0]=="1"
+        assert primary(s).len()==1
+        update(mut s,.StartCell(0,1,ui.key("entry")),mut c)
+        assert s.draft.active
+        update(mut s,.DraftText("O'Brien"),mut c)
+        update(mut s,.ApplyCell,mut c)
+        drain(mut s,mut c)
+        assert s.error.is_empty() && !s.draft.active
+        assert s.grid.rows[0][1]=="O'Brien"
+        update(mut s,.StartCell(0,1,ui.key("entry")),mut c)
+        update(mut s,.DraftText("discard this"),mut c)
+        update(mut s,.DiscardCell,mut c)
+        assert s.grid.rows[0][1]=="O'Brien"
+        update(mut s,.StartCell(0,1,ui.key("entry")),mut c)
+        update(mut s,.NullCell,mut c)
+        update(mut s,.ApplyCell,mut c)
+        drain(mut s,mut c)
+        assert null_at(s.grid,0,1)
+        update(mut s,.StartCell(0,1,ui.key("entry")),mut c)
+        update(mut s,.DraftText("Atlas 001"),mut c)
+        update(mut s,.ApplyCell,mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows[0][1]=="Atlas 001"
+        update(mut s,.Page(true),mut c)
+        drain(mut s,mut c)
+        assert statement(s).contains(" > 100 ORDER BY")
+        assert s.grid.rows[0][0]=="101"
+        update(mut s,.Page(false),mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows[0][0]=="1"
+        update(mut s,.Sort(1),mut c)
+        drain(mut s,mut c)
+        update(mut s,.Sort(1),mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows[0][0]=="320"
+        update(mut s,.Filters,mut c)
+        update(mut s,.Filter("Atlas"),mut c)
+        update(mut s,.Refresh,mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows.len()==64
+        update(mut s,.Mode(1),mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows.len()==5
+        update(mut s,.Mode(2),mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows[0][1]=="project_status"
+        update(mut s,.Mode(3),mut c)
+        update(mut s,.Edit("SELECT 42 AS answer"),mut c)
+        update(mut s,.Run,mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows[0][0]=="42"
+        assert s.history.len()==1
+    }
+}
+
+test "MySQL quotes identifiers and keeps filter text out of SQL syntax" {
+    let s = State { mysql: true, table: "order", filtering: true, filter: "a'b", grid: Grid { names: ["value"] } }
+    assert statement(s).contains("0x2561276225")
+    assert !statement(s).contains("a'b")
+    assert catalog(false,true).contains("information_schema.tables")
+}
+test "Postgres selects the public schema" {
+    let s = State { pg: true, table: "Order" }
+    assert statement(s)=="SELECT * FROM public.\"Order\" LIMIT 101 OFFSET 0"
+}
+
+test "a composite key falls back to offset" {
+    let s = State { table: "project_user", page: 3 }
+    assert statement(s).ends_with("LIMIT 101 OFFSET 300")
+}
+
+test "compound keys and guarded updates" {
+    let s=State { table:"project_user",grid:Grid { names:["project_id","user_id","is_lead"],rows:[["4","17","0"]] },draft:Draft { active:true,value:"1",col:2 } }
+    let sql=edit_command(s)
+    assert sql.contains("\"project_id\" = '4' AND \"user_id\" = '17'")
+    assert sql.contains("COLLATE BINARY = '0'")
+    s.draft.col=0
+    assert edit_command(s).is_empty()
+}
+test "all selectable engines have distinct codes" {
+    let codes: Vec<i32>=[]
+    for e in ENGINES {
+        assert !codes.contains(e.code)
+        assert engine_name(e.code)==e.name
+        codes.push(e.code)
+    }
+    assert codes.len()==23
+}

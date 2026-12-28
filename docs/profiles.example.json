@@ -1,0 +1,17 @@
+{
+  "warehouse": {"engine":"sqlserver","connection_env":"BQ_SQLSERVER_CONNECTION"},
+  "orders": {"engine":"oracle","connection_env":"BQ_ORACLE_CONNECTION"},
+  "metrics": {"engine":"vertica","connection_env":"BQ_VERTICA_CONNECTION"},
+  "edge": {"engine":"libsql","url":"libsql://your-database.turso.io","token_env":"BQ_TURSO_TOKEN"},
+  "cloudflare": {"engine":"d1","account":"ACCOUNT_ID","database":"DATABASE_UUID","token_env":"BQ_D1_TOKEN"},
+  "events": {"engine":"clickhouse","url":"https://your-host:8443","database":"default","user":"reader","password_env":"BQ_CLICKHOUSE_PASSWORD"},
+  "analytics": {"engine":"bigquery","token_env":"BQ_GOOGLE_TOKEN","project":"your-project","dataset":"your_dataset","maximum_bytes_billed":1000000000},
+  "lake": {"engine":"athena","region_name":"us-east-1","schema_name":"default","s3_staging_dir":"s3://your-results-bucket/queries/"},
+  "snow": {"engine":"snowflake","connection_env":"BQ_SNOWFLAKE_CONNECTION"},
+  "cluster": {"engine":"cassandra","connection_env":"BQ_CASSANDRA_CONNECTION","keyspace":"demo"},
+  "documents": {"engine":"mongodb","database":"demo","uri_env":"BQ_MONGO_URI"},
+  "cache": {"engine":"redis","url":"redis://127.0.0.1:6379/0"},
+  "search": {"engine":"elasticsearch","url":"https://your-host:9200","api_key_env":"BQ_ELASTIC_KEY"},
+  "timeseries": {"engine":"influxdb","url":"http://localhost:8086","org":"demo","token_env":"BQ_INFLUX_TOKEN"},
+  "aws": {"engine":"dynamodb","region_name":"us-east-1"}
+}

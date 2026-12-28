@@ -1,0 +1,13 @@
+Package {
+    name: "bloodquery"
+    version: "0.1.0"
+    entry: "bloodquery.main"
+    ffi: Ffi {
+        symbols: ["bq_*"]
+        common: Link { c_sources: ["driver.c"] }
+        macos: Link { libs: ["sqlite3"] }
+        linux: Link { libs: ["sqlite3", "dl"] }
+        windows: Link { libs: ["winsqlite3"] }
+    }
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }, Dep { name: "csv", source: .Blood }]
+}

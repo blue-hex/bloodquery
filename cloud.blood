@@ -1,0 +1,180 @@
+namespace bloodquery
+
+fn aws(s:Session,action:str,body:str) -> str needs { Native,std.sys.Env } fails { Problem } {
+    let zone=required(s,"region_name")?
+    for i in 0..zone.len() {
+        let b=zone.byte(i)
+        if !(b==45 || (b>=97 && b<=122) || (b>=48 && b<=57)) { reject("Invalid AWS zone")? }
+    }
+    let dynamo=s.code==28
+    let service=if dynamo { "dynamodb" } else { "athena" }
+    let target=if dynamo { "DynamoDB_20120810" } else { "AmazonAthena" }
+    let mime=if dynamo { "1.0" } else { "1.1" }
+    let headers:Vec<str>=["Content-Type: application/x-amz-json-$mime","X-Amz-Target: $target.$action"]
+    let key=std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
+    let secret=std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? ""
+    if key.is_empty() || secret.is_empty() { reject("Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")? }
+    if std.sys.Env.var("AWS_SESSION_TOKEN") is .Some(token) { headers.push("X-Amz-Security-Token: $token") }
+    http("https://$service.$zone.amazonaws.com/",body,headers,"aws:amz:$zone:$service","$key:$secret")?
+}
+fn dynamo_request(mut s:Session,op:str,table:str,page:u64,query:str) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    if op=="catalog" {
+        let names:Vec<str>=[]
+        let body="{}"
+        loop {
+            let reply=aws(s,"ListTables",body)?
+            let obj=std.json.Cursor.new(reply)
+            for name in field_list(obj.field("TableNames")?,"")? { names.push(name.clone()) }
+            if names.len()>=10000 { break }
+            let .Some(last)=obj.opt_str("LastEvaluatedTableName")? else { break }
+            body="{\"ExclusiveStartTableName\":${js(last)}}"
+        }
+        single_column("name",names)
+    } else if op=="data" {
+        if page==0 { s.tokens=[""] }
+        let start=s.tokens.get_cloned(page) ?? ""
+        let body="{\"TableName\":${js(table)},\"Limit\":100$start}"
+        let reply=aws(s,"Scan",body)?
+        let root=std.json.Cursor.new(reply)
+        if root.get_field("LastEvaluatedKey")? is .Some(key) {
+            if s.tokens.len()==page+1 { s.tokens.push(",\"ExclusiveStartKey\":${raw(key)?}") }
+            if s.tokens.len()>page+1 { Native.more() }
+        }
+        objects(root.field("Items")?)?
+    } else if op=="query" {
+        let reply=aws(s,"ExecuteStatement","{\"Statement\":${js(query)}}")?
+        let root=std.json.Cursor.new(reply)
+        if root.get_field("Items")? is .Some(items) { objects(items)? }
+    } else {
+        let reply=aws(s,"DescribeTable","{\"TableName\":${js(table)}}")?
+        let meta=std.json.Cursor.new(reply).field("Table")?
+        if op=="index" {
+            let output:Vec<str>=[]
+            for key in ["LocalSecondaryIndexes","GlobalSecondaryIndexes"] {
+                if meta.get_field(key)? is .Some(idx) { output.push(raw(idx)?) }
+            }
+            single_column("indexes",output)
+        } else { objects(meta.field("AttributeDefinitions")?)? }
+    }
+}
+fn athena(s:Session,q:str,op:str) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    let db=js(required(s,"schema_name")?)
+    let dest=js(required(s,"s3_staging_dir")?)
+    let body="{\"QueryString\":${js(q)},\"QueryExecutionContext\":{\"Database\":$db},\"ResultConfiguration\":{\"OutputLocation\":$dest}}"
+    let started=aws(s,"StartQueryExecution",body)?
+    let id=std.json.Cursor.new(started).field("QueryExecutionId")?.as_str()?
+    let job="{\"QueryExecutionId\":${js(id)}}"
+    for i in 0..240 {
+        if i>0 { let _=invoke(6)? }
+        let check=aws(s,"GetQueryExecution",job)?
+        let status=std.json.Cursor.new(check).field("QueryExecution")?.field("Status")?
+        let state=status.field("State")?.as_str()?
+        if state=="FAILED" || state=="CANCELLED" { reject(status.str_or("StateChangeReason","Athena query failed")?)? }
+        if state=="SUCCEEDED" {
+            let reply=aws(s,"GetQueryResults",job)?
+            let result=std.json.Cursor.new(reply).field("ResultSet")?
+            let cols=field_list(result.field("ResultSetMetadata")?.field("ColumnInfo")?,"Name")?
+            let rows=result.field("Rows")?
+            if op!="catalog" && op!="structure" { let _=rows.next_elem()? }
+            matrix(rows,cols,"VarCharValue")?
+            return
+        }
+    }
+    reject("Athena is still running. Check execution $id before retrying.")?
+}
+fn bigquery(s:Session,q:str,op:str,table:str) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    let project=required(s,"project")?
+    let dataset=required(s,"dataset")?
+    let root="https://bigquery.googleapis.com/bigquery/v2/projects/${encoded(project)}"
+    let path="$root/datasets/${encoded(dataset)}/tables"
+    let headers:Vec<str>=[bearer(s)?,"Content-Type: application/json"]
+    if op=="catalog" {
+        let reply=http("$path?maxResults=10000","",headers)?
+        let names:Vec<str>=[]
+        if std.json.Cursor.new(reply).get_field("tables")? is .Some(items) {
+            let it=items
+            while it.next_elem()? is .Some(t) { names.push(t.field("tableReference")?.field("tableId")?.as_str()?) }
+        }
+        single_column("name",names)
+        return
+    }
+    if op=="structure" {
+        let reply=http("$path/${encoded(table)}","",headers)?
+        objects(std.json.Cursor.new(reply).field("schema")?.field("fields")?)?
+        return
+    }
+    let limit=std.json.Cursor.new(s.config).u64_or("maximum_bytes_billed",1000000000)?
+    let body="{\"query\":${js(q)},\"useLegacySql\":false,\"maximumBytesBilled\":\"$limit\",\"timeoutMs\":25000,\"defaultDataset\":{\"projectId\":${js(project)},\"datasetId\":${js(dataset)}}}"
+    let reply=http("$root/queries",body,headers)?
+    let result=std.json.Cursor.new(reply)
+    if !result.bool_or("jobComplete",false)? { reject("BigQuery job is still running. Check the console before retrying.")? }
+    if result.get_field("rows")? is .Some(rows) {
+        matrix(rows,field_list(result.field("schema")?.field("fields")?,"name")?,"v")?
+    }
+}
+fn flux_rows(body:str) needs { Native } fails { Problem } {
+    let cur=csv.Cursor.new(0,1)
+    let rec=csv.OwnedRecord.new()
+    let names:Vec<str>=[]
+    let rows:Vec<Vec<str>>=[]
+    let header=true
+    loop {
+        let read=try cur.next_record(body,csv.Options.rfc4180(),mut rec)
+        let .Ok(item)=read else { fail Problem {message:"Invalid CSV response"} }
+        if item is .None { break }
+        let row:Vec<str>=[]
+        for i in 0..rec.len() { row.push(std.text.from_utf8_slice(rec.field(i)) ?? "") }
+        if row.is_empty() || row[0].starts_with("#") || (row.len()==1 && row[0].is_empty()) { header=true; continue }
+        if header {
+            if names.is_empty() { names=move row }
+            else if names!=row { reject("Select a single Flux schema per query")? }
+            header=false
+        } else {
+            if row.len()!=names.len() || rows.len()>=10000 { reject("Narrow your Flux query")? }
+            rows.push(move row)
+        }
+    }
+    emit(names,rows)
+}
+fn cloud_request(mut s:Session,req:std.json.Cursor,op:str,table:str,page:u64) needs { Native,std.sys.Env } fails { Problem,std.json.Bad } {
+    let q=req.str_or("sql","")?
+    if s.code==28 { dynamo_request(mut s,op,table,page,q)?;return }
+    if s.code==20 || s.code==21 {
+        let query=if s.code==21 && op=="catalog" { "SHOW TABLES" } else { plan_query(s,req,op,table,page)? }
+        if s.code==21 { athena(s,query,op)? } else { bigquery(s,query,op,table)? }
+        return
+    }
+    let url=endpoint(s)?
+    if s.code==26 {
+        let headers:Vec<str>=["Content-Type: application/json"]
+        let key=opt(s,"api_key")
+        if !key.is_empty() { headers.push("Authorization: ApiKey $key") }
+        if op=="catalog" {
+            let reply=http("$url/_cat/indices?format=json&h=index","",headers)?
+            single_column("name",field_list(std.json.Cursor.new(reply),"index")?)
+        } else if op=="structure" || op=="index" {
+            let path=if op=="structure" { "_mapping" } else { "_settings" }
+            let reply=http("$url/${encoded(table)}/$path","",headers)?
+            single_column(path,[reply.clone()])
+        } else {
+            let path=if op=="query" { "$url/_search" } else { "$url/${encoded(table)}/_search" }
+            let body=if op=="query" { q.clone() } else { "{\"size\":101,\"from\":${page*100}}" }
+            let reply=http(path,body,headers)?
+            objects(std.json.Cursor.new(reply).field("hits")?.field("hits")?)?
+        }
+    } else {
+        let auth="Authorization: Token ${required(s,"token")?}"
+        let org=encoded(required(s,"org")?)
+        if op=="catalog" {
+            let reply=http("$url/api/v2/buckets?org=$org&limit=100","",[auth.clone()])?
+            single_column("name",field_list(std.json.Cursor.new(reply).field("buckets")?,"name")?)
+        } else {
+            let bucket=js(table)
+            let method=if op=="structure" { "fieldKeys" } else { "tagKeys" }
+            let query=if op=="query" { q.clone() } else if op=="data" { "from(bucket: $bucket) |> range(start: -1h) |> group() |> limit(n:101,offset:${page*100})" }
+                else { "import \"influxdata/influxdb/schema\"\nschema.$method(bucket: $bucket)" }
+            let reply=http("$url/api/v2/query?org=$org",query,[auth.clone(),"Accept: application/csv","Content-Type: application/vnd.flux"])?
+            flux_rows(reply)?
+        }
+    }
+}

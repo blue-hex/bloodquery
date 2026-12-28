@@ -1,0 +1,98 @@
+namespace bloodquery
+
+// A single draft stays attached to the original row until saved or discarded.
+struct Draft {
+    active: bool = false
+    row: u64 = 0
+    col: u64 = 0
+    value: str = ""
+    clear_value: bool = false
+}
+fn primary(s: State) -> Vec<str> {
+    if s.mode!=0 { return [] }
+    for i in 0..s.tables.len() {
+        if s.tables[i]==s.table {
+            let encoded = s.primary_keys.get_cloned(i) ?? "[]"
+            return std.json.decode<Vec<str>>(encoded) ?? []
+        }
+    }
+    []
+}
+fn unsafe_value(x: str) -> bool {
+    x=="[BLOB]" || x=="[binary]" || x.contains("\n") || x.contains("\r")
+}
+fn null_at(g: Grid,r: u64,c: u64) -> bool {
+    g.nulls.get_cloned(r*g.names.len()+c) ?? false
+}
+fn edit_cell(mut s: State,r: u64,c: u64,focus: ui.Id,mut cmds: ui.Cmds<Msg>) {
+    if r>=s.grid.rows.len() || c>=s.grid.names.len() { return }
+    s.selected=r
+    s.error=""
+    let keys=primary(s)
+    if keys.is_empty() || keys.contains(s.grid.names[c]) { return }
+    let old=s.grid.rows[r][c].clone()
+    if unsafe_value(old) || (s.engine>=13 && old=="NULL") {
+        s.error="Binary, multiline or ambiguous values are read-only."
+        return
+    }
+    s.draft=Draft { active:true,row:r,col:c,value:if null_at(s.grid,r,c) { "" } else { move old } }
+    cmds.focus(focus)
+}
+fn column(s: State,name:str) -> str {
+    if s.mysql { tick(name) } else { ident(name) }
+}
+fn value_sql(s: State, value: str) -> str {
+    if s.mysql {
+        let hex="X'"
+        for i in 0..value.len() { std.text.push_hex_u64(mut hex,value.byte(i).to_u64(),2) }
+        return "CONVERT($hex' USING utf8mb4)"
+    }
+    if s.pg {
+        let escaped=value.replace("\\","\\\\")
+        return "E${literal(escaped)}"
+    }
+    literal(value)
+}
+@derive(std.Json)
+struct Change {
+    op: str = "update"
+    table: str
+    keys: Vec<str>
+    values: Vec<str>
+    field: str
+    before: str
+    after: str
+    make_null: bool
+}
+fn edit_command(s: State) -> str {
+    let r=s.draft.row
+    let c=s.draft.col
+    let keys=primary(s)
+    if keys.is_empty() || r>=s.grid.rows.len() || c>=s.grid.names.len() || keys.contains(s.grid.names[c]) { return "" }
+    let clauses: Vec<str>=[]
+    let values: Vec<str>=[]
+    for name in keys {
+        for j in 0..s.grid.names.len() {
+            if s.grid.names[j]==name {
+                let x=s.grid.rows[r][j].clone()
+                if unsafe_value(x) || null_at(s.grid,r,j) || (s.engine>=13 && x=="NULL") { return "" }
+                clauses.push("${column(s,name)} = ${value_sql(s,x)}")
+                values.push(move x)
+            }
+        }
+    }
+    if values.len()!=keys.len() { return "" }
+    let before=s.grid.rows[r][c].clone()
+    if s.engine>=13 {
+        return std.json.encode(Change { table:s.table.clone(), keys:move keys,values:move values,field:s.grid.names[c].clone(),before:move before,after:s.draft.value.clone(),make_null:s.draft.clear_value })
+    }
+    let col=column(s,s.grid.names[c])
+    let next=if s.draft.clear_value { "NULL" } else { value_sql(s,s.draft.value) }
+    if null_at(s.grid,r,c) { clauses.push("$col IS NULL") }
+    else if s.mysql { clauses.push("BINARY $col = BINARY ${value_sql(s,before)}") }
+    else if s.pg { clauses.push("CAST($col AS TEXT) = ${value_sql(s,before)}") }
+    else { clauses.push("CAST($col AS TEXT) COLLATE BINARY = ${value_sql(s,before)}") }
+    let where=std.text.join(clauses," AND ")
+    let tail=if s.pg { " RETURNING 1" } else if s.mysql { " LIMIT 1" } else { "" }
+    "UPDATE ${target(s)} SET $col = $next WHERE $where$tail"
+}
