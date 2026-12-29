@@ -4,17 +4,31 @@
 
 A free, open-source database client built with [Blood](https://blood-lang.org/). Browse tables, edit cells and run SQL in a native desktop window. SQLite is available immediately. Supported remote clients download on first use.
 
-| Platform | Download | How to run |
+| Platform | Download size | How to run |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
-| Linux x64 | [tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
-| macOS Apple Silicon | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-0.1.1-macOS-arm64-notarized.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
+| Windows x64 | [963 KiB ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
+| Linux x64 | [3.96 MiB tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
+| macOS Apple Silicon | [995 KiB ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-0.1.1-macOS-arm64-notarized.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
 
 [Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.1) · [Build from source](#build-from-source)
 
 The Windows and Linux previews passed automated tests on Windows Server 2025 and Ubuntu 24.04. Windows uses Direct3D 12. Linux needs a Vulkan driver and the desktop runtime libraries. On Ubuntu 24.04, install missing dependencies with `sudo apt install libsqlite3-0 libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1`.
 
-![BloodQuery browsing a local demo database](docs/workspace.png)
+### Homebrew on Apple Silicon
+
+The [Blue Hex tap](https://github.com/blue-hex/homebrew-tap) installs the signed and notarized macOS preview. Review the [cask](https://github.com/blue-hex/homebrew-tap/blob/HEAD/Casks/bloodquery.rb) before trusting it. Skip the trust line on older Homebrew versions without that command.
+
+```sh
+brew tap blue-hex/tap
+brew trust --cask blue-hex/tap/bloodquery
+brew install --cask blue-hex/tap/bloodquery
+```
+
+### Try the SQLite demo
+
+This 22-second walkthrough uses rendered app views and a simulated pointer. [View a still screenshot](docs/workspace.png).
+
+![Edit a project name, run SQL to find five active projects and open the connection picker](docs/demo.gif)
 
 ### Add the Linux app icon
 
@@ -101,6 +115,8 @@ Select a table and click a non-key cell to edit it directly. **Save** or Cmd/Ctr
 Inline editing targets SQLite, PostgreSQL, CockroachDB, Greenplum, MySQL, MariaDB, DuckDB, SQL Server and Oracle. Other engines use their native command field for writes where supported. The plus buttons for new rows and tables still prepare SQL. Use Structure and Index to inspect metadata. Use Cmd/Ctrl+T to open the command field and Cmd/Ctrl+Enter to run a statement. Commands can commit changes immediately. Saved queries, history and recently opened SQLite files last for the session.
 
 ## Performance and tests
+
+On an Apple M5 Mac, v0.1.1 took a median **210 ms** to show a window across 11 warm launches. Median process RSS two seconds later was **107 MiB** with the built-in SQLite demo. [Method, raw results and reproduction steps](docs/benchmarks/README.md).
 
 Run these from the repository root after building. The final shell script is for macOS and Linux only.
 
