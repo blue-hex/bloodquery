@@ -1,6 +1,7 @@
 namespace bloodquery
 test "quoted identifiers and filter values" {
-    let s = State { table: "my\"table", filter: "a'b", filtering: true, grid: Grid { names: ["name"] } }
+    let s = State { table: "my\"table", rules: [Rule { value:"a'b" }], filtering: true, grid: Grid { names: ["name"] } }
+    s.applied=conditions(s)
     assert statement(s) == "SELECT * FROM \"my\"\"table\" WHERE CAST(\"name\" AS TEXT) LIKE '%a''b%' LIMIT 101 OFFSET 0"
 }
 test "paged sorting" {
@@ -20,7 +21,7 @@ fn drain(mut s: State,mut c: ui.Cmds<Msg>) needs { Driver } {
 }
 
 test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
-    provide { Driver, ui.desktop.DesktopSys } {
+    provide { Driver, ui.desktop.DesktopSys, std.sys.Host } {
         Driver.demo()
         let demo = result(true)
         assert demo.names.len()==5 && demo.more && demo.rows.len()==100
@@ -55,20 +56,24 @@ test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
         update(mut s,.ApplyCell,mut c)
         drain(mut s,mut c)
         assert s.grid.rows[0][1]=="Atlas 001"
+        s.selected=99
+        assert move_selection(mut s,true,25)
         update(mut s,.Page(true),mut c)
         drain(mut s,mut c)
         assert statement(s).contains(" > 100 ORDER BY")
         assert s.grid.rows[0][0]=="101"
+        assert s.selected==0 && move_selection(mut s,false,25)
         update(mut s,.Page(false),mut c)
         drain(mut s,mut c)
         assert s.grid.rows[0][0]=="1"
+        assert s.selected==99 && s.vertical>0.0
         update(mut s,.Sort(1),mut c)
         drain(mut s,mut c)
         update(mut s,.Sort(1),mut c)
         drain(mut s,mut c)
         assert s.grid.rows[0][0]=="320"
         update(mut s,.Filters,mut c)
-        update(mut s,.Filter("Atlas"),mut c)
+        update(mut s,.Filter(0,"Atlas"),mut c)
         update(mut s,.Refresh,mut c)
         drain(mut s,mut c)
         assert s.grid.rows.len()==64
@@ -84,11 +89,35 @@ test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
         drain(mut s,mut c)
         assert s.grid.rows[0][0]=="42"
         assert s.history.len()==1
+        update(mut s,.Mode(0),mut c)
+        drain(mut s,mut c)
+        update(mut s,.Filters,mut c)
+        s.rules=[Rule { field:1,op:6,value:"101" },Rule { field:1,op:7,value:"304" }]
+        update(mut s,.Refresh,mut c)
+        drain(mut s,mut c)
+        assert s.grid.rows[0][0]=="101"
+        let dir=std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path=dir.join("test.json")?
+        update(mut s,.Export,mut c)
+        update(mut s,.Format(1),mut c)
+        update(mut s,.Scope(2),mut c)
+        update(mut s,.Path(path.clone()),mut c)
+        update(mut s,.WriteExport,mut c)
+        drain(mut s,mut c)
+        assert s.error.is_empty() && s.output.written==203
+        assert s.grid.rows[0][0]=="101" && s.page==0
+        let data=std.sys.Fs.read_text(path)?
+        assert data.starts_with("[\n  {\"id\":\"101\"")
+        assert data.contains("{\"id\":\"303\"") && !data.contains("{\"id\":\"304\"")
+        assert data.ends_with("]\n")
+        assert Driver.create_export(path)==0
     }
 }
 
 test "MySQL quotes identifiers and keeps filter text out of SQL syntax" {
-    let s = State { mysql: true, table: "order", filtering: true, filter: "a'b", grid: Grid { names: ["value"] } }
+    let s = State { mysql: true, table: "order", filtering: true, rules: [Rule { value:"a'b" }], grid: Grid { names: ["value"] } }
+    s.applied=conditions(s)
     assert statement(s).contains("0x2561276225")
     assert !statement(s).contains("a'b")
     assert catalog(false,true).contains("information_schema.tables")
@@ -119,4 +148,78 @@ test "all selectable engines have distinct codes" {
         codes.push(e.code)
     }
     assert codes.len()==23
+}
+
+fn test_event(mut s:State,move msg:Msg,move c:ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Driver,ui.desktop.DesktopSys } {
+    update(mut s,move msg,mut c)
+    move c
+}
+
+test "grid wheel, arrow keys, selection and theme through Blood UI" {
+    provide { Driver,ui.desktop.DesktopSys } {
+        let s=State { mode:3 }
+        for j in 0..10 { s.grid.names.push("column$j") }
+        for i in 0..105 { s.grid.rows.push(Vec.filled<str>(10,"row$i")) }
+        let w=ui.Scene.open<Msg>(2048,1280.0,760.0)
+        let shell=ui.FakeShell {}
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Wheel { x:400.0,y:200.0,dx:180.0,dy:0.0,precise:true },draw,test_event)
+        assert s.horizontal==180.0
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Down { x:480.0,y:714.0 },draw,test_event)
+        assert s.horizontal==180.0
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Move { x:610.0,y:714.0 },draw,test_event)
+        assert s.horizontal>350.0
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Up { x:610.0,y:714.0 },draw,test_event)
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Wheel { x:400.0,y:200.0,dy:72.0 },draw,test_event)
+        assert s.vertical==72.0
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Key { key:.Down },draw,test_event)
+        assert s.selected==1 && s.vertical==24.0
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Key { key:.Up },draw,test_event)
+        assert s.selected==0 && s.vertical==0.0
+        s.selected=99
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Key { key:.Down },draw,test_event)
+        assert s.page==1 && s.selected==100
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Key { key:.Up },draw,test_event)
+        assert s.page==0 && s.selected==99 && s.vertical>0.0
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Down { x:1162.0,y:24.0 },draw,test_event)
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Up { x:1162.0,y:24.0 },draw,test_event)
+        assert s.light
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Down { x:244.0,y:160.0 },draw,test_event)
+        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
+        w.input_with(mut s,.Up { x:244.0,y:160.0 },draw,test_event)
+        assert s.selected<99 && s.selected>70
+    }
+}
+
+test "CSV JSON and SQL escape text and preserve nulls" {
+    let s=State { table:"sample",grid:Grid { names:["a","b","c"],rows:[["=1+1","NULL","O'Brien, \"ok\""]],nulls:[false,true,false] } }
+    assert export_chunk(s,s.grid,0,1,true)=="\"a\",\"b\",\"c\"\r\n\"'=1+1\",,\"O'Brien, \"\"ok\"\"\"\r\n"
+    s.output.format=1
+    assert export_chunk(s,s.grid,0,1,true)=="[\n  {\"a\":\"=1+1\",\"b\":null,\"c\":\"O'Brien, \\\"ok\\\"\"}\n]\n"
+    s.output.format=2
+    assert export_chunk(s,s.grid,0,1,true)=="INSERT INTO \"sample\" (\"a\",\"b\",\"c\") VALUES ('=1+1',NULL,'O''Brien, \"ok\"');\n"
+}
+
+test "filter patterns, null checks and typed comparisons" {
+    let s=State { grid:Grid { names:["id","name"] },rules:[Rule { field:1,op:6,value:"17" },Rule { field:2,value:"10%_!" }] }
+    assert conditions(s)==" WHERE \"id\" >= '17' AND CAST(\"name\" AS TEXT) LIKE '%10!%!_!!%' ESCAPE '!'"
+    s.rules[1].op=9
+    s.any_rule=true
+    assert conditions(s)==" WHERE \"id\" >= '17' OR \"name\" IS NULL"
+    s.mysql=true
+    s.rules[0].value="x' OR 1=1 --"
+    assert !conditions(s).contains("OR 1=1")
+    s.pg=true; s.mysql=false
+    assert conditions(s).contains("E'x'' OR 1=1 --'")
 }

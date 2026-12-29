@@ -1,5 +1,8 @@
 namespace bloodquery
 extern service Driver {
+    fn create_export(path:[u8]) -> i32 = "bq_export_open";
+    fn write_export(data:[u8]) -> i32 = "bq_export_write";
+    fn close_export() -> i32 = "bq_export_close";
     fn is_null(i:u64) -> i32 = "bq_is_null";
     fn demo() = "bq_demo";
     fn start(mode: i32, path: [u8], query: [u8]) = "bq_start";
@@ -8,8 +11,10 @@ extern service Driver {
     fn read(i: u64, mut dest: [u8]) -> u64 = "bq_read";
 }
 enum Msg {
-    Poll, Edit(str), Search(str), Path(str), Filter(str), Select(u64), Table(u64),
-    Pane(u64), Mode(u64), Sort(u64), Page(bool), Shift(bool), Sidebar, Inspector,
+    Poll, Edit(str), Search(str), Path(str), Filter(u64,str), RuleMenu(u64,bool), RulePick(u64), AddRule, RemoveRule(u64), Combine, ClearFilters,
+    Theme, Pan(f32,f32,f32,u64), ScrollTo(bool,ui.DragEvent,f32,f32), MoveRow(bool,u64),
+    Export, Format(u64), Scope(u64), Headers, Protect, WriteExport, Select(u64), Table(u64),
+    Pane(u64), Mode(u64), Sort(u64), Page(bool), Shift(bool,f32), Sidebar, Inspector,
     Browse, Choose(i32), Open, Run, Refresh, StartCell(u64,u64,ui.Id), DraftText(str), ApplyCell, DiscardCell, NullCell, NewRow, NewTable, Filters, Save,
     Recall(u64), Recent(u64), Switch(u64), Databases, Explain
 }
@@ -31,7 +36,19 @@ struct State {
     table: str = "projects"
     sql: str = "SELECT * FROM projects LIMIT 100"
     search: str = ""
-    filter: str = ""
+    rules: Vec<Rule> = [Rule {}]
+    any_rule: bool = false
+    applied: str = ""
+    picker: u64 = 0
+    pick_operator: bool = false
+    light: bool = false
+    horizontal: f32 = 0.0
+    vertical: f32 = 0.0
+    drag_offset: f32 = 0.0
+    land_last: bool = false
+    cancel_export: bool = false
+    output: ExportOptions = ExportOptions {}
+    notice: str = ""
     filtering: bool = false
     path: str = ""
     database: str = "Demo"
@@ -42,10 +59,9 @@ struct State {
     sort: u64 = 0
     desc: bool = false
     page: u64 = 0
-    col: u64 = 0
     mode: u64 = 0
     pane: u64 = 0
-    // Worker result types: idle, grid, new catalog, SQL, database list, refresh.
+    // Worker results: idle, grid, catalog, SQL, databases, refresh, edit, export.
     pending: u64 = 0
     // 0 closed, 2 Postgres, 3 create file, 4 picker, 5 database list,
     // 6 open file, 7 switch Postgres, 8 MySQL. Driver mode 1 seeds the demo.
@@ -141,19 +157,7 @@ fn statement(s: State) -> str {
         q.push(" ORDER BY ${ident(key)} LIMIT 101")
         return move q
     }
-    if s.filtering && !s.filter.is_empty() {
-        let terms: Vec<str> = []
-        for col in s.grid.names {
-            if s.mysql {
-                terms.push("CAST(${tick(col)} AS CHAR) LIKE CONVERT(${mysql_pattern(s.filter)} USING utf8mb4)")
-                continue
-            }
-            let expr = "CAST(${ident(col)} AS TEXT)"
-            let pat = literal("%${s.filter}%")
-            terms.push(if s.pg { "$expr ILIKE $pat" } else { "$expr LIKE $pat" })
-        }
-        if terms.len() > 0 { q.push(" WHERE ${std.text.join(terms," OR ")}") }
-    }
+    if s.filtering { q.push(s.applied) }
     if s.sort > 0 {
         q.push(" ORDER BY ${s.sort}")
         if s.desc { q.push(" DESC") }
@@ -181,8 +185,13 @@ fn reset_view(mut s: State) {
     s.sort = 0
     s.anchors.clear()
     s.page = 0
-    s.col = 0
-    s.filter = ""
+    s.horizontal=0.0
+    s.vertical=0.0
+    s.land_last=false
+    s.applied=""
+    s.picker=0
+    s.rules=[Rule {}]
+    s.any_rule=false
     s.filtering = false
     s.selected = 0
 }
@@ -192,7 +201,14 @@ fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
     s.pending = 0
     let buf = Vec.filled<u8>(2048,0)
     s.error = cell(0, mut buf)
+    if k==7 { export_page(mut s,mut cmds); return }
     if !s.error.is_empty() {
+        if k==1 && s.filtering {
+            // Keep the column list available to correct a rejected expression.
+            s.grid.rows.clear(); s.grid.nulls.clear(); s.grid.more=false
+            s.selected=0; s.vertical=0.0; s.land_last=false
+            return
+        }
         if k==1 || k==3 { s.grid = Grid {}; reset_view(mut s) }
         return
     }
@@ -242,7 +258,7 @@ fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
             s.mode=3
             return
         }
-        if s.table.is_empty() { s.sql = if s.engine>=13 { initial_query(s) } else { "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)" }; s.mode = 3; s.filtering = false; s.page = 0 }
+        if s.table.is_empty() { s.sql = if s.engine>=13 { initial_query(s) } else { "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)" }; s.mode=3; reset_view(mut s); s.grid=Grid {} }
         else {
             s.sql = initial_query(s)
             load_grid(mut s, mut cmds)
@@ -250,6 +266,8 @@ fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
         return
     }
     s.grid = move g
+    if s.land_last && !s.grid.rows.is_empty() { s.selected=s.grid.rows.len()-1; s.vertical=2400.0 }
+    s.land_last=false
     if !s.grid.rows.is_empty() && s.selected>=s.grid.rows.len() { s.selected=0 }
     if k == 3 && s.grid.names.is_empty() {
         let q = catalog(s.pg,s.mysql)
@@ -262,6 +280,7 @@ pub fn main() -> u8 {
         Driver.demo()
         let modal: i32 = if std.os.args().contains("--connections") { 4 } else { 0 }
         let initial=State { grid: result(true), modal: modal }
+        initial.light=std.os.args().contains("--light")
         if modal==0 && std.os.args().contains("--edit-demo") {
             initial.draft=Draft { active:true,row:0,col:1,value:"Atlas North" }
         }
@@ -274,7 +293,16 @@ pub fn main() -> u8 {
 
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver, ui.desktop.DesktopSys } {
     if msg is .Poll { finish(mut s, mut cmds); return }
+    if s.pending==7 && msg is .Choose(0) { s.cancel_export=true; return }
     if s.pending != 0 { return }
+    if msg is .Theme { s.light = !s.light; return }
+    if msg is .Pan(dx,dy,w,n) { if s.modal==0 { pan_grid(mut s,dx,dy,w,n) }; return }
+    if msg is .ScrollTo(horizontal,ev,limit,thumb) {
+        if s.modal==0 { drag_grid(mut s,horizontal,ev,limit,thumb) }
+        return
+    }
+    s.notice=""
+    if s.modal==30 && !(msg is .Format(_) | .Scope(_) | .Headers | .Protect | .Path(_) | .Browse | .WriteExport | .Choose(0)) { return }
     if s.draft.active {
         if !s.draft.clear_value && !null_at(s.grid,s.draft.row,s.draft.col)
             && s.draft.value==s.grid.rows[s.draft.row][s.draft.col] {
@@ -301,14 +329,59 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver, u
         .Edit(x) => s.sql = move x
         .Search(x) => s.search = move x
         .Path(x) => s.path = move x
-        .Filter(x) => s.filter = move x
+        .Theme | .Pan(_,_,_,_) | .ScrollTo(_,_,_,_) => {}
+        .Filter(i,x) => if i<s.rules.len() { s.rules[i].value=move x }
+        .RuleMenu(i,op) => {
+            s.picker=if s.picker==i+1 && s.pick_operator==op { 0 } else { i+1 }
+            s.pick_operator=op
+        }
+        .RulePick(j) => {
+            if s.picker>0 && s.picker<=s.rules.len() {
+                let i=s.picker-1
+                if s.pick_operator { s.rules[i].op=j }
+                else { s.rules[i].field=j }
+            }
+            s.picker=0
+        }
+        .AddRule => { s.picker=0; s.rules.push(Rule {}) }
+        .RemoveRule(i) => {
+            s.picker=0
+            if i<s.rules.len() { let _=s.rules.remove(i) ?? Rule {} }
+            if s.rules.is_empty() { s.rules.push(Rule {}) }
+        }
+        .Combine => s.any_rule = !s.any_rule
+        .ClearFilters => {
+            s.rules=[Rule {}]; s.picker=0; s.any_rule=false
+            s.applied=""; s.vertical=0.0; s.selected=0; s.page=0; s.anchors.clear()
+            load_grid(mut s,mut cmds)
+        }
+        .Export => {
+            if s.grid.names.is_empty() { s.error="Run a query or open a table first."; return }
+            s.modal=30; s.error=""; s.path=""; s.output=ExportOptions {}
+        }
+        .Format(i) => {
+            if s.output.format!=i { s.path=""; s.error="" }
+            s.output.format=i
+        }
+        .Scope(i) => s.output.scope=i
+        .Headers => s.output.headers = !s.output.headers
+        .Protect => s.output.protect = !s.output.protect
+        .WriteExport => begin_export(mut s,mut cmds)
+        .MoveRow(next,n) => {
+            if s.grid.rows.is_empty() { return }
+            if move_selection(mut s,next,n) { cmds.send(.Page(next)) }
+        }
         .Select(i) => if i<s.grid.rows.len() { s.selected = i }
         .Sidebar => s.left = !s.left
         .Inspector => s.right = !s.right
         .Choose(i) => { s.modal = i; s.path = ""; s.error = "" }
         .Browse => {
             provide { ui.desktop.Host.Live } {
-                if s.modal==3 {
+                if s.modal==30 {
+                    let ext=extension(s.output.format)
+                    let file=ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name:.Some("bloodquery.$ext"),allowed_extensions:[ext.clone()] }) ?? .None
+                    if file is .Some(path) { s.path=path.clone() }
+                } else if s.modal==3 {
                     let file = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("database.sqlite") }) ?? .None
                     if file is .Some(path) { s.path = path.clone() }
                 } else {
@@ -353,12 +426,14 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver, u
         }
         .Mode(i) => {
             if i==3 && s.mode==3 { return }
+            if i==3 { s.grid=Grid {} }
             s.mode = i
             reset_view(mut s)
             if i < 3 && !s.table.is_empty() { load_grid(mut s, mut cmds) }
         }
         .Sort(i) => {
             if s.mode != 0 || s.engine>=23 { return }
+            s.vertical=0.0; s.selected=0
             s.desc = s.sort == i && !s.desc
             s.sort = i
             s.anchors.clear()
@@ -366,13 +441,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver, u
             load_grid(mut s, mut cmds)
         }
         .Page(next) => {
-            if s.mode==3 {
+            if s.mode!=0 {
                 if next && (s.page+1)*100 < s.grid.rows.len() { s.page += 1 }
                 if !next && s.page>0 { s.page -= 1 }
+                s.vertical=0.0
                 s.selected = s.page*100
                 return
             }
-            s.selected=0
             if next && s.grid.more {
                 if !seek_key(s).is_empty() && s.page==s.anchors.len() {
                     let parsed: Option<i64> = try std.num.parse_i64(s.grid.rows[99][0])
@@ -385,20 +460,20 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver, u
                 if s.anchors.len()>s.page { let _ = s.anchors.pop() ?? 0 }
             }
             else { return }
+            s.selected=0; s.vertical=0.0
             load_grid(mut s, mut cmds)
         }
-        .Shift(next) => {
-            if next && s.col+1 < s.grid.names.len() { s.col += 1 }
-            if !next && s.col > 0 { s.col -= 1 }
-        }
+        .Shift(next,w) => shift_column(mut s,next,w)
         .Filters => {
             s.filtering = !s.filtering
-            s.anchors.clear()
-            s.page = 0
-            if !s.filtering { load_grid(mut s, mut cmds) }
+            s.picker=0
+            if !s.filtering {
+                s.applied=""; s.anchors.clear(); s.page=0; s.selected=0; s.vertical=0.0
+                load_grid(mut s, mut cmds)
+            }
         }
         .Refresh => {
-            if s.filtering { s.anchors.clear(); s.page = 0; load_grid(mut s, mut cmds) }
+            if s.filtering { s.applied=conditions(s); s.picker=0; s.selected=0; s.vertical=0.0; s.anchors.clear(); s.page = 0; load_grid(mut s, mut cmds) }
             else {
                 let q = catalog(s.pg,s.mysql)
                 submit(mut s, mut cmds, 5, 0, q)
@@ -409,12 +484,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver, u
         .NullCell => {}
         .ApplyCell => {}
         .DiscardCell => {}
-        .NewRow => { s.sql = if s.mysql { "INSERT INTO ${target(s)} () VALUES ()" } else { "INSERT INTO ${target(s)} DEFAULT VALUES" }; s.mode = 3; s.filtering = false; s.page = 0 }
-        .NewTable => { s.sql = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"; s.mode = 3; s.filtering = false; s.page = 0 }
+        .NewRow => { s.sql = if s.mysql { "INSERT INTO ${target(s)} () VALUES ()" } else { "INSERT INTO ${target(s)} DEFAULT VALUES" }; s.mode=3; reset_view(mut s); s.grid=Grid {} }
+        .NewTable => { s.sql = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"; s.mode=3; reset_view(mut s); s.grid=Grid {} }
         .Recall(i) => {
             s.sql = if s.pane == 1 { s.saved[i].clone() } else { s.history[i].clone() }
             reset_view(mut s)
             s.mode = 3
+            s.grid=Grid {}
         }
         .Save => {
             if !s.saved.contains(s.sql) { s.saved.push(s.sql.clone()) }

@@ -35,6 +35,7 @@ static void fail(const char *message) {
     snprintf(error,sizeof error,"%s",message ? message : "Database error");
 }
 #include "native/install.h"
+#include "native/export.h"
 static void put(size_t i,const char *s) {
     if (*error) return;
     if(i<65536)nulls[i]=!s;

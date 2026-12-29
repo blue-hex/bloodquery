@@ -1,0 +1,52 @@
+namespace bloodquery
+
+const OPERATORS: [str; 12] = ["Contains","Equals","Not equal","Starts with","Ends with",">",">=","<","<=","Is NULL","Not NULL","LIKE"]
+
+struct Rule {
+    field: u64 = 0
+    op: u64 = 0
+    value: str = ""
+}
+
+// Field zero searches all columns. Identifiers only come from the result schema.
+fn predicate(s: State, name: str, r: Rule) -> str {
+    let col=column(s,name)
+    if r.op==9 { return "$col IS NULL" }
+    if r.op==10 { return "$col IS NOT NULL" }
+    if r.op==1 || r.op==2 || (r.op>=5 && r.op<=8) {
+        let op=if r.op==1 { "=" } else if r.op==2 { "<>" } else { OPERATORS[r.op] }
+        let expr=if r.field!=0 { col.clone() } else if s.mysql { "CAST($col AS CHAR)" } else { "CAST($col AS TEXT)" }
+        return "$expr $op ${value_sql(s,r.value)}"
+    }
+    let pattern=if r.op==11 { r.value.clone() } else {
+        let escaped=r.value.replace("!","!!").replace("%","!%").replace("_","!_")
+        if r.op==3 { "$escaped%" } else if r.op==4 { "%$escaped" } else { "%$escaped%" }
+    }
+    let suffix=if r.op!=11 && (r.value.contains("!") || r.value.contains("%") || r.value.contains("_")) { " ESCAPE '!'" } else { "" }
+    if s.mysql {
+        let rhs=if r.op==0 && suffix.is_empty() { "CONVERT(${mysql_pattern(r.value)} USING utf8mb4)" } else { value_sql(s,pattern) }
+        return "CAST($col AS CHAR) LIKE $rhs$suffix"
+    }
+    let op=if s.pg { "ILIKE" } else { "LIKE" }
+    "CAST($col AS TEXT) $op ${value_sql(s,pattern)}$suffix"
+}
+fn conditions(s: State) -> str {
+    let terms: Vec<str>=[]
+    for r in s.rules {
+        if r.value.is_empty() && r.op!=9 && r.op!=10 && r.op!=1 && r.op!=2 { continue }
+        if r.field>0 {
+            if r.field>s.grid.names.len() { return " WHERE 1=0" }
+            terms.push(predicate(s,s.grid.names[r.field-1],r))
+        } else {
+            let fields: Vec<str>=[]
+            for name in s.grid.names { fields.push(predicate(s,name,r)) }
+            if !fields.is_empty() {
+                let group=std.text.join(fields," OR ")
+                terms.push(if fields.len()>1 { "($group)" } else { move group })
+            }
+        }
+    }
+    if terms.is_empty() { return "" }
+    let sep=if s.any_rule { " OR " } else { " AND " }
+    " WHERE ${std.text.join(terms,sep)}"
+}

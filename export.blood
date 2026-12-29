@@ -1,0 +1,122 @@
+namespace bloodquery
+
+@derive(Copy)
+struct ExportOptions {
+    format: u64 = 0
+    scope: u64 = 0
+    headers: bool = true
+    protect: bool = true
+    written: u64 = 0
+}
+fn extension(format:u64) -> str {
+    if format==1 { "json" } else if format==2 { "sql" } else { "csv" }
+}
+fn csv_field(x:str,protect:bool) -> str {
+    let prefix=if protect && (x.starts_with("=") || x.starts_with("+") || x.starts_with("-") || x.starts_with("@") || x.starts_with("\t") || x.starts_with("\r") || x.starts_with("\n")) { "'" } else { "" }
+    let escaped=x.replace("\"","\"\"")
+    "\"$prefix$escaped\""
+}
+fn can_stream(s:State) -> bool { s.mode==0 && s.engine<13 && !s.table.is_empty() }
+fn export_chunk(s:State,g:Grid,start:u64,stop:u64,last:bool) -> str {
+    let opt=s.output
+    let out=""
+    let names:Vec<str>=[]
+    for name in g.names {
+        if opt.format==0 { names.push(csv_field(name,opt.protect)) }
+        else if opt.format==1 { names.push(js(name)) }
+        else { names.push(column(s,name)) }
+    }
+    let columns=std.text.join(names,",")
+    if opt.written==0 {
+        if opt.format==0 && opt.headers { out.push("$columns\r\n") }
+        if opt.format==1 { out.push("[") }
+    }
+    for i in start..stop {
+        if opt.format==1 {
+            if i>start || opt.written>0 { out.push(",") }
+            out.push("\n  {")
+        }
+        if opt.format==2 { out.push("INSERT INTO ${target(s)} ($columns) VALUES (") }
+        for j in 0..names.len() {
+            if j>0 { out.push(",") }
+            if opt.format==1 { out.push(names[j]); out.push(":") }
+            if null_at(g,i,j) {
+                if opt.format==1 { out.push("null") }
+                if opt.format==2 { out.push("NULL") }
+            } else {
+                if opt.format==0 { out.push(csv_field(g.rows[i][j],opt.protect)) }
+                else if opt.format==1 { out.push(js(g.rows[i][j])) }
+                else { out.push(value_sql(s,g.rows[i][j])) }
+            }
+        }
+        if opt.format==0 { out.push("\r\n") }
+        else if opt.format==1 { out.push("}") }
+        else { out.push(");\n") }
+    }
+    if last && opt.format==1 { out.push("\n]\n") }
+    move out
+}
+fn export_query(s:State) -> str {
+    let q="SELECT * FROM ${target(s)}"
+    if s.filtering { q.push(s.applied) }
+    let ordering:Vec<str>=[]
+    if s.sort>0 { ordering.push(if s.desc { "${s.sort} DESC" } else { "${s.sort}" }) }
+    for key in primary(s) {
+        if s.sort>0 && s.grid.names[s.sort-1]==key { continue }
+        ordering.push(column(s,key))
+    }
+    if !ordering.is_empty() { q.push(" ORDER BY ${std.text.join(ordering,",")}") }
+    q.push(" LIMIT 101 OFFSET ${s.output.written}")
+    move q
+}
+fn end_export(mut s:State,ok:bool) needs { Driver } {
+    let success=Driver.close_export()!=0
+    if ok && success {
+        s.path=""
+        s.notice="Exported ${s.output.written} rows"
+        s.modal=0
+    } else {
+        if s.error.is_empty() { s.error="Write failed." }
+        s.error.push(" Output incomplete. Choose a new file.")
+    }
+}
+fn begin_export(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    let all=s.output.scope==2
+    let one=s.output.scope==1
+    s.error=""
+    if s.path.is_empty() { s.error="Choose a new file path."; return }
+    if s.output.format==1 {
+        let seen:Vec<str>=[]
+        for name in s.grid.names {
+            if seen.contains(name) { s.error="Use unique column aliases for JSON."; return }
+            seen.push(name.clone())
+        }
+    }
+    if s.output.format==2 && !can_stream(s) { s.error="SQL export needs a table."; return }
+    if one && s.selected>=s.grid.rows.len() { s.error="Select a record first."; return }
+    if Driver.create_export(s.path)==0 { s.error="Cannot create file. Use a new name in a writable folder."; return }
+    s.cancel_export=false
+    s.output.written=0
+    if all && can_stream(s) {
+        let q=export_query(s)
+        submit(mut s,mut cmds,7,0,q)
+        return
+    }
+    let first=if one { s.selected } else if all { 0 } else { page_start(s) }
+    let end=if one { first+1 } else if all { s.grid.rows.len() } else { page_end(s) }
+    let data=export_chunk(s,s.grid,first,end,true)
+    s.output.written=end-first
+    end_export(mut s,Driver.write_export(data)!=0)
+}
+fn export_page(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if s.cancel_export { s.error="Stopped."; s.cancel_export=false }
+    if !s.error.is_empty() { end_export(mut s,false); return }
+    let g=result(true)
+    if g.names!=s.grid.names { s.error="Columns changed."; end_export(mut s,false); return }
+    let data=export_chunk(s,g,0,g.rows.len(),!g.more)
+    if Driver.write_export(data)==0 { end_export(mut s,false); return }
+    s.output.written+=g.rows.len()
+    if !g.more { end_export(mut s,true); return }
+    let q=export_query(s)
+    submit(mut s,mut cmds,7,0,q)
+}

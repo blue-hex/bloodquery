@@ -4,13 +4,13 @@
 
 A free, open-source database client built with [Blood](https://blood-lang.org/). Browse tables, edit cells and run SQL in a native desktop window. SQLite is available immediately. Supported remote clients download on first use.
 
-| Platform | Download size | How to run |
+| Platform | Download | How to run |
 |---|---|---|
-| Windows x64 | [963 KiB ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
-| Linux x64 | [3.96 MiB tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-v0.1.1-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
-| macOS Apple Silicon | [995 KiB ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.1/BloodQuery-0.1.1-macOS-arm64-notarized.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
+| Windows x64 | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.2/BloodQuery-v0.1.2-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
+| Linux x64 | [tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.2/BloodQuery-v0.1.2-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
+| macOS Apple Silicon | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.2/BloodQuery-0.1.2-macOS-arm64-notarized.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
 
-[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.1) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.2) · [Build from source](#build-from-source)
 
 The Windows and Linux previews passed automated tests on Windows Server 2025 and Ubuntu 24.04. Windows uses Direct3D 12. Linux needs a Vulkan driver and the desktop runtime libraries. On Ubuntu 24.04, install missing dependencies with `sudo apt install libsqlite3-0 libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1`.
 
@@ -42,6 +42,15 @@ Put the extracted folder in its final location and run `./install-launcher.sh` i
 4. To keep changes, open **+ Connection** and choose **New SQLite file** or **SQLite** for an existing database. For remote connections, see the [driver guide](docs/drivers.md).
 
 Blue Hex Software Private Limited signed this preview with Developer ID. Apple notarized the app, and the download includes the stapled notarization ticket. Use a test database or read-only credentials when exploring live connections.
+
+## Working with records
+
+- **Navigate.** Use ↑ and ↓ to move the selection across rows and pages. Use ← and → for columns. On wide tables, pan horizontally with a trackpad, Shift + wheel or the bottom scrollbar. The row numbers stay in place. Save or discard a changed cell before navigating away.
+- **Appearance.** Select **Light** or **Dark** in the toolbar. The setting lasts for this session. Launch with `--light` to start in light mode.
+- **Filter.** In Data, click **Filters**, choose a column or **Any column**, select an operator and enter a value. Add rules and choose **AND** or **OR**, then **Apply**. For example, combine `status Equals Active` and `id >= 100`. Contains, Starts with and Ends with treat % and _ literally. Use LIKE for wildcards. Clear resets the rules. Closing Filters removes the applied restriction.
+- **Export.** Choose **Export** and a new filename. On macOS and Windows you can browse for a destination. On Linux enter a full path. Existing files are never overwritten. CSV offers optional headers and a formula guard that prefixes formula-like values with an apostrophe. Disable it only for trusted data when exact text is needed. JSON keeps non-null values as strings and requires unique column names.
+
+CSV and JSON can export one selected record, the current page or all rows of a loaded SQL result. For SQLite, PostgreSQL and MySQL-family table connections, the filter builder and full-table export run on the database. These tables also support SQL INSERT output. Full exports include applied filters and sorting and fetch 100 rows at a time. Concurrent writes or unstable ordering on tables without a key may change results between pages. Stopping an export or a write error can leave an incomplete file. Export uses displayed values, including binary placeholders, and is unsuitable for a database backup.
 
 ## Build from source
 
@@ -98,7 +107,7 @@ Blood 0.0.25 rejects inline assembly in the Windows SDK headers when compiling t
 
 The [Desktop releases workflow](https://github.com/blue-hex/bloodquery/actions/workflows/desktop.yml) runs when a GitHub release is published. It checks out the release tag on native x64 runners, checks the dependency lock, runs the application tests and SQLite fixture, then extracts each package and renders the demo. Both builds must pass before GitHub uploads either archive to the release.
 
-To test an existing tag, choose **Run workflow**, enter the tag (for example `v0.1.1`) and leave **Publish** unchecked. To add both archives to a release, enable publishing. Existing assets are never overwritten.
+To test an existing tag, choose **Run workflow**, enter the tag (for example `v0.1.2`) and leave **Publish** unchecked. To add both archives to a release, enable publishing. Existing assets are never overwritten.
 
 ## Connect
 
@@ -134,7 +143,7 @@ The grid draws up to 100 rows per page. A manual result preview is bounded by 10
 
 ## Scope
 
-This is an early independent implementation. Outstanding work includes live validation for more drivers, multiple concurrent tabs, batch editing, a credential manager, import/export, SSH tunnels, cancellation and a multiline SQL editor. There is no claim of TablePlus compatibility or performance parity.
+This is an early independent implementation. Outstanding work includes live validation for more drivers, multiple concurrent tabs, batch editing, a credential manager, data import, lossless backups, SSH tunnels, cancellation and a multiline SQL editor. There is no claim of TablePlus compatibility or performance parity.
 
 The project license is in LICENSE. Blood and bundled dependency notices are in notices/.
 
