@@ -113,7 +113,7 @@ Platforms are published independently. GitHub drops a macOS job after 15 minutes
 |---|---|---|
 | Windows x64 | `BloodQuery-<tag>-windows-x64-setup.exe`, installs for the current user without administrator rights | `BloodQuery-<tag>-windows-x64.zip` |
 | Linux x64 | `BloodQuery-<tag>-linux-x64.deb` for Ubuntu 24.04 or newer, install with `sudo apt install ./<file>` | `BloodQuery-<tag>-linux-x64.tar.gz` |
-| macOS Apple Silicon | `BloodQuery-<tag>-macos-arm64.dmg`, drag the app to Applications | |
+| macOS Apple Silicon | `BloodQuery-<tag>-macos-arm64.dmg`, for macOS 15 or newer, drag the app to Applications | |
 
 `SHA256SUMS.txt` covers every package on the release. Existing packages are never overwritten, so files attached by hand are kept. Each installer is installed, launched with a headless render and, on Windows and Linux, uninstalled again. Pull requests that change packaging run the same builds without publishing.
 
