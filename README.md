@@ -103,11 +103,31 @@ Set-Location bloodquery
 
 Blood 0.0.25 rejects inline assembly in the Windows SDK headers when compiling the desktop UI as an external package. The script stages the verified dependencies as local packages in a temporary workspace and runs the BloodQuery tests before building.
 
-## Windows and Linux releases
+## Desktop releases
 
-The [Desktop releases workflow](https://github.com/blue-hex/bloodquery/actions/workflows/desktop.yml) runs when a GitHub release is published. It checks out the release tag on native x64 runners, checks the dependency lock, runs the application tests and SQLite fixture, then extracts each package and renders the demo. Both builds must pass before GitHub uploads either archive to the release.
+The [Desktop releases workflow](https://github.com/blue-hex/bloodquery/actions/workflows/desktop.yml) runs when a GitHub release is published. It checks out the release tag on native runners, checks the dependency lock, runs the application tests and SQLite fixture, then builds and tests each package. All three platforms must pass before GitHub uploads anything to the release.
 
-To test an existing tag, choose **Run workflow**, enter the tag (for example `v0.1.2`) and leave **Publish** unchecked. To add both archives to a release, enable publishing. Existing assets are never overwritten.
+| Platform | Installer | Portable |
+|---|---|---|
+| Windows x64 | `BloodQuery-<tag>-windows-x64-setup.exe`, installs for the current user without administrator rights | `BloodQuery-<tag>-windows-x64.zip` |
+| Linux x64 | `BloodQuery-<tag>-linux-x64.deb` for Ubuntu 24.04 or newer, install with `sudo apt install ./<file>` | `BloodQuery-<tag>-linux-x64.tar.gz` |
+| macOS Apple Silicon | `BloodQuery-<tag>-macos-arm64.dmg`, drag the app to Applications | |
+
+`SHA256SUMS.txt` covers every package on the release. Existing packages are never overwritten, so files attached by hand are kept. Each installer is installed, launched with a headless render and, on Windows and Linux, uninstalled again. Pull requests that change packaging run the same builds without publishing.
+
+To test an existing tag, choose **Run workflow**, enter the tag and leave **Publish** unchecked. To add the packages to a release, enable publishing. The tag must match the version in `package.blood` and include the installer scripts (later than v0.1.2).
+
+### Signing the macOS disk image in CI
+
+Without credentials the workflow attaches an ad hoc signed `BloodQuery-<tag>-macos-arm64-unsigned.dmg`. macOS blocks its first launch until the user chooses **Open Anyway** in System Settings > Privacy & Security. To sign, notarize and staple the image instead, add these repository secrets. Set all five.
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERTIFICATE_BASE64` | Developer ID Application identity exported as .p12, base64 encoded |
+| `MACOS_CERTIFICATE_PASSWORD` | Export password of the .p12 |
+| `APPLE_API_KEY_BASE64` | App Store Connect API key (.p8), base64 encoded |
+| `APPLE_API_KEY_ID` | Key ID |
+| `APPLE_API_ISSUER_ID` | Issuer ID |
 
 ## Connect
 
