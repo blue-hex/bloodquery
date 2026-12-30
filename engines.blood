@@ -5,32 +5,51 @@ struct Engine {
     code: i32
     name: str
     mark: str
+    tile: u32
+    ink: u32 = 0xffffff
+    // Position in native/logos.h, counted from one.
+    logo: u64 = 0
 }
 const ENGINES: [Engine; 23] = [
-    Engine { code:2,name:"PostgreSQL",mark:"Pg" },
-    Engine { code:10,name:"Redshift",mark:"Rs" },
-    Engine { code:8,name:"MySQL",mark:"Ms" },
-    Engine { code:9,name:"MariaDB",mark:"Ma" },
-    Engine { code:13,name:"SQL Server",mark:"Ss" },
-    Engine { code:23,name:"Cassandra",mark:"Cs" },
-    Engine { code:19,name:"ClickHouse",mark:"Ch" },
-    Engine { code:20,name:"BigQuery",mark:"Bq" },
-    Engine { code:28,name:"DynamoDB",mark:"Dn" },
-    Engine { code:21,name:"Athena",mark:"At" },
-    Engine { code:27,name:"InfluxDB",mark:"In" },
-    Engine { code:26,name:"Elasticsearch",mark:"Es" },
-    Engine { code:17,name:"LibSQL",mark:"Ls" },
-    Engine { code:18,name:"Cloudflare D1",mark:"D1" },
-    Engine { code:24,name:"MongoDB",mark:"Mg" },
-    Engine { code:22,name:"Snowflake",mark:"Nf" },
-    Engine { code:25,name:"Redis",mark:"Re" },
-    Engine { code:6,name:"SQLite",mark:"Sl" },
-    Engine { code:16,name:"DuckDB",mark:"Du" },
-    Engine { code:14,name:"Oracle",mark:"Oc" },
-    Engine { code:11,name:"CockroachDB",mark:"Cr" },
-    Engine { code:12,name:"Greenplum",mark:"Gp" },
-    Engine { code:15,name:"Vertica",mark:"Ve" },
+    Engine { code:2,name:"PostgreSQL",mark:"Pg",tile:0x4169e1,logo:1 },
+    Engine { code:10,name:"Redshift",mark:"Rs",tile:0x8c4fff,logo:13 },
+    Engine { code:8,name:"MySQL",mark:"Ms",tile:0x3f6f94,logo:2 },
+    Engine { code:9,name:"MariaDB",mark:"Ma",tile:0x003545,logo:3 },
+    Engine { code:13,name:"SQL Server",mark:"Ss",tile:0xcc2927,logo:5 },
+    Engine { code:23,name:"Cassandra",mark:"Cs",tile:0x1287b1,logo:17 },
+    Engine { code:19,name:"ClickHouse",mark:"Ch",tile:0xffcc01,ink:0x1b1700,logo:10 },
+    Engine { code:20,name:"BigQuery",mark:"Bq",tile:0x4f86ea,logo:11 },
+    Engine { code:28,name:"DynamoDB",mark:"Dn",tile:0x4053d6,logo:18 },
+    Engine { code:21,name:"Athena",mark:"At",tile:0x7b3ff2,logo:21 },
+    Engine { code:27,name:"InfluxDB",mark:"In",tile:0x22adf6,logo:20 },
+    Engine { code:26,name:"Elasticsearch",mark:"Es",tile:0x005571,logo:19 },
+    Engine { code:17,name:"LibSQL",mark:"Ls",tile:0x4ff8d2,ink:0x0b2b25,logo:8 },
+    Engine { code:18,name:"Cloudflare D1",mark:"D1",tile:0xf38020,logo:9 },
+    Engine { code:24,name:"MongoDB",mark:"Mg",tile:0x3f9142,logo:15 },
+    Engine { code:22,name:"Snowflake",mark:"Nf",tile:0x1fa3d6,logo:12 },
+    Engine { code:25,name:"Redis",mark:"Re",tile:0xff4438,logo:16 },
+    Engine { code:6,name:"SQLite",mark:"Sl",tile:0x003b57,logo:4 },
+    Engine { code:16,name:"DuckDB",mark:"Du",tile:0xfff000,ink:0x1b1a00,logo:14 },
+    Engine { code:14,name:"Oracle",mark:"Oc",tile:0xe00000,logo:6 },
+    Engine { code:11,name:"CockroachDB",mark:"Cr",tile:0x6933ff,logo:7 },
+    Engine { code:12,name:"Greenplum",mark:"Gp",tile:0x00897b,logo:22 },
+    Engine { code:15,name:"Vertica",mark:"Ve",tile:0x2b2b33,logo:23 },
 ]
+// Order and grouping of the picker.
+const FAMILIES: [str; 4] = ["SQL databases","Warehouses and analytics","Documents and key-value","Search and time series"]
+fn family(code: i32) -> u64 {
+    match code {
+        2 | 8 | 9 | 6 | 13 | 14 | 11 | 17 | 18 => 0
+        24 | 25 | 23 | 28 => 2
+        26 | 27 => 3
+        _ => 1
+    }
+}
+const PICKER: [i32; 23] = [2,8,9,6,13,14,11,17,18,19,20,22,10,16,21,12,15,24,25,23,28,26,27]
+fn engine(code: i32) -> Engine {
+    for e in ENGINES { if e.code==code || (code==3 && e.code==6) { return e.clone() } }
+    ENGINES[17].clone()
+}
 fn engine_name(code: i32) -> str {
     for e in ENGINES { if e.code==code { return e.name.clone() } }
     "SQLite"
@@ -78,6 +97,7 @@ fn initial_query(s: State) -> str {
     if s.table.is_empty() { return "" }
     let name = if s.engine==19 || s.engine==20 { tick(s.table) } else { target(s) }
     if s.engine==13 { return "SELECT TOP 100 * FROM $name" }
+    if s.engine==28 { return "SELECT * FROM $name" }
     if s.engine==14 { return "SELECT * FROM $name FETCH FIRST 100 ROWS ONLY" }
     "SELECT * FROM $name LIMIT 100"
 }

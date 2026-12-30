@@ -1,0 +1,524 @@
+namespace bloodquery
+
+// A saved connection. Secrets are kept apart, in the system keychain.
+@derive(std.Json, std.Default)
+struct Pair { key: str = "", value: str = "" }
+@derive(std.Json, std.Default)
+struct Saved { name: str = "", sql: str = "" }
+@derive(std.Json, std.Default)
+struct Past { sql: str = "", at: i64 = 0, ms: f64 = 0.0, rows: u64 = 0, ok: bool = true }
+@derive(std.Json, std.Default)
+struct Link {
+    id: str = ""
+    name: str = ""
+    engine: i32 = 2
+    env: u64 = 1
+    folder: str = ""
+    guard: bool = false
+    values: Vec<Pair> = []
+    used: i64 = 0
+    pins: Vec<str> = []
+    saved: Vec<Saved> = []
+    history: Vec<Past> = []
+}
+@derive(std.Json, std.Default)
+struct Store { version: u64 = 1, theme: u64 = 0, side: bool = true, info: bool = false, updates: bool = true, skip: str = "", links: Vec<Link> = [] }
+
+struct Input { key: str, label: str, hint: str = "", secret: bool = false, narrow: bool = false, needed: bool = false }
+fn inputs(code:i32) -> Vec<Input> {
+    let profile=Input { key:"profile",label:"Or use a saved profile",hint:"From ~/.bloodquery/profiles.json" }
+    match code {
+        6 => [Input { key:"file",label:"Database file",hint:"/path/to/database.sqlite",needed:true }]
+        16 => [Input { key:"file",label:"Database file",hint:"/path/to/data.duckdb or :memory:",needed:true }]
+        2 | 10 | 11 | 12 => [
+            Input { key:"host",label:"Host",hint:"localhost" },
+            Input { key:"port",label:"Port",hint:if code==10 { "5439" } else if code==11 { "26257" } else { "5432" },narrow:true },
+            Input { key:"dbname",label:"Database",hint:"Same as the user" },
+            Input { key:"user",label:"User" },
+            Input { key:"password",label:"Password",hint:"Or use .pgpass",secret:true },
+            Input { key:"sslmode",label:"SSL",hint:"prefer, require or verify-full" },
+        ]
+        8 | 9 => [
+            Input { key:"host",label:"Host",hint:"localhost" },
+            Input { key:"port",label:"Port",hint:"3306",narrow:true },
+            Input { key:"database",label:"Database",hint:"The database to open" },
+            Input { key:"user",label:"User" },
+            Input { key:"password",label:"Password",secret:true },
+        ]
+        13 | 14 | 15 | 22 => [Input { key:"connection",label:"ODBC connection string",hint:"Driver={...};Server=...;UID=...;PWD=...",secret:true },move profile]
+        23 => [Input { key:"connection",label:"ODBC connection string",hint:"Driver={...};Host=...",secret:true },Input { key:"keyspace",label:"Keyspace" },move profile]
+        17 => [Input { key:"url",label:"URL",hint:"libsql://your-database.turso.io" },Input { key:"token",label:"Token",secret:true },move profile]
+        18 => [Input { key:"account",label:"Account ID" },Input { key:"database",label:"Database ID" },Input { key:"token",label:"API token",secret:true },move profile]
+        19 => [
+            Input { key:"url",label:"URL",hint:"https://host:8443" },
+            Input { key:"database",label:"Database",hint:"default" },
+            Input { key:"user",label:"User",hint:"default" },
+            Input { key:"password",label:"Password",secret:true },move profile
+        ]
+        20 => [
+            Input { key:"project",label:"Project" },Input { key:"dataset",label:"Dataset" },
+            Input { key:"maximum_bytes_billed",label:"Most bytes to bill per query",hint:"1000000000" },
+            Input { key:"token",label:"Access token",secret:true },move profile
+        ]
+        21 => [
+            Input { key:"region_name",label:"Region",hint:"us-east-1" },Input { key:"schema_name",label:"Database",hint:"default" },
+            Input { key:"s3_staging_dir",label:"Results location",hint:"s3://bucket/queries/" },move profile
+        ]
+        24 => [Input { key:"uri",label:"Connection URI",hint:"mongodb://host:27017",secret:true },Input { key:"database",label:"Database" },move profile]
+        25 => [Input { key:"url",label:"URL",hint:"redis://127.0.0.1:6379/0" },Input { key:"user",label:"User" },Input { key:"password",label:"Password",secret:true },move profile]
+        26 => [Input { key:"url",label:"URL",hint:"https://host:9200" },Input { key:"api_key",label:"API key",secret:true },move profile]
+        27 => [Input { key:"url",label:"URL",hint:"http://localhost:8086" },Input { key:"org",label:"Organisation" },Input { key:"token",label:"Token",secret:true },move profile]
+        28 => [Input { key:"region_name",label:"Region",hint:"us-east-1" },move profile]
+        _ => []
+    }
+}
+fn secret_key(code:i32) -> str {
+    for i in inputs(code) { if i.secret { return i.key.clone() } }
+    ""
+}
+fn value_of(l:Link,key:str) -> str {
+    for p in l.values { if p.key==key { return p.value.clone() } }
+    ""
+}
+fn put_value(mut l:Link,key:str,move value:str) {
+    for i in 0..l.values.len() {
+        if l.values[i].key==key { l.values[i].value=move value; return }
+    }
+    l.values.push(Pair { key:key.clone(),value:move value })
+}
+fn conn_quote(x:str) -> str { "'${x.replace("\\","\\\\").replace("'","\\'")}'" }
+fn expand_home(path:str) -> str needs { std.sys.Env } {
+    if !path.starts_with("~/") { return path.clone() }
+    let home=std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
+    "$home${path[1..path.len()]}"
+}
+// What the driver receives. It stays in memory and never reaches a log or a command line.
+fn address(l:Link,secret:str) -> str needs { std.sys.Env } {
+    let code=l.engine
+    if code==6 || code==16 { return expand_home(value_of(l,"file")) }
+    if pg_wire(code) {
+        let out="application_name='BloodQuery'"
+        for i in inputs(code) {
+            let x=if i.secret { secret.clone() } else { value_of(l,i.key) }
+            if !x.is_empty() { out.push(" ${i.key}=${conn_quote(x)}") }
+        }
+        return move out
+    }
+    if code==8 || code==9 {
+        return "${value_of(l,"host")}\u{1f}${value_of(l,"port")}\u{1f}${value_of(l,"user")}\u{1f}$secret\u{1f}${value_of(l,"database")}"
+    }
+    let profile=value_of(l,"profile")
+    if !profile.is_empty() { return move profile }
+    let parts:Vec<str>=[]
+    for i in inputs(code) {
+        let x=if i.secret { secret.clone() } else { value_of(l,i.key) }
+        if x.is_empty() { continue }
+        parts.push("${js(i.key)}:${if i.key=="maximum_bytes_billed" { x.trim() } else { js(x) }}")
+    }
+    "{${std.text.join(parts,",")}}"
+}
+fn driver_mode(l:Link,fresh:bool) -> i32 { if l.engine==6 && fresh { 3 } else { l.engine } }
+fn place_of(l:Link) -> str {
+    if l.engine==1 { return "Built-in sample data" }
+    for key in ["file","url","host","account","project","region_name","profile"] {
+        let x=value_of(l,key)
+        if x.is_empty() { continue }
+        if key=="host" {
+            let port=value_of(l,"port")
+            return if port.is_empty() { move x } else { "$x:$port" }
+        }
+        return move x
+    }
+    if pg_wire(l.engine) || l.engine==8 || l.engine==9 { "localhost" } else { "" }
+}
+fn missing(l:Link,secret:str) -> str {
+    if !value_of(l,"profile").is_empty() || l.engine<13 && l.engine!=6 { return "" }
+    let any=!secret.is_empty()
+    for i in inputs(l.engine) {
+        let x=value_of(l,i.key)
+        if i.needed && x.is_empty() { return "Choose a database file first." }
+        if !x.is_empty() { any=true }
+    }
+    if any { "" } else { "Fill in the connection details first." }
+}
+
+fn unescape(x:str) -> str {
+    let out=""
+    std.enc.push_percent_decode_lossy(mut out,x)
+    move out
+}
+fn index_of(x:str,q:str,last:bool = false) -> Option<u64> {
+    let at:Option<u64> = if last { try x.rfind(q) } else { try x.find(q) }
+    at
+}
+// Accepts what hosting providers show: scheme://user:password@host:port/database?options
+fn read_url(mut l:Link,mut secret:str,text:str) -> bool {
+    let raw=text.trim()
+    let .Some(cut)=index_of(raw,"://") else { return false }
+    let scheme=raw[0..cut].clone()
+    let code:i32=if scheme=="postgres" || scheme=="postgresql" { if pg_wire(l.engine) { l.engine } else { 2 } }
+        else if scheme=="mysql" { 8 } else if scheme=="mariadb" { 9 } else if scheme=="redis" || scheme=="rediss" { 25 }
+        else if scheme=="mongodb" || scheme=="mongodb+srv" { 24 } else if scheme=="libsql" { 17 } else { return false }
+    if code!=l.engine { l.values.clear(); l.engine=code }
+    if code==24 { secret=raw.clone(); return true }
+    if code==17 {
+        // Turso shows its token as part of the address.
+        if index_of(raw,"?authToken=") is .Some(q) { secret=unescape(raw[q+11..raw.len()]); put_value(mut l,"url",raw[0..q].clone()) }
+        else { put_value(mut l,"url",raw.clone()) }
+        return true
+    }
+    let rest=raw[cut+3..raw.len()].clone()
+    let options=""
+    if index_of(rest,"?") is .Some(q) { options=rest[q+1..rest.len()].clone(); rest=rest[0..q].clone() }
+    let user=""
+    if index_of(rest,"@",true) is .Some(a) {
+        user=rest[0..a].clone()
+        rest=rest[a+1..rest.len()].clone()
+        if index_of(user,":") is .Some(c) { secret=unescape(user[c+1..user.len()]); user=user[0..c].clone() }
+        user=unescape(user)
+    }
+    let db=""
+    if index_of(rest,"/") is .Some(s) { db=unescape(rest[s+1..rest.len()]); rest=rest[0..s].clone() }
+    if code==25 {
+        put_value(mut l,"url",if db.is_empty() { "$scheme://$rest" } else { "$scheme://$rest/$db" })
+        put_value(mut l,"user",move user)
+        return true
+    }
+    let port=""
+    if index_of(rest,":",true) is .Some(c) { if !rest.ends_with("]") { port=rest[c+1..rest.len()].clone(); rest=rest[0..c].clone() } }
+    put_value(mut l,"host",move rest)
+    put_value(mut l,"port",move port)
+    put_value(mut l,"user",move user)
+    if l.name.is_empty() { l.name=db.clone() }
+    put_value(mut l,if pg_wire(code) { "dbname" } else { "database" },move db)
+    // An address without one asks for the default, not for what the last address had.
+    if pg_wire(code) { put_value(mut l,"sslmode","") }
+    for part in options.split("&") {
+        if part.starts_with("sslmode=") { put_value(mut l,"sslmode",part[8..part.len()].clone()) }
+    }
+    true
+}
+
+fn url_part(x:str) -> str {
+    let out=""
+    for i in 0..x.len() {
+        let c=x.byte(i)
+        if (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==45 || c==46 || c==95 || c==126 { out.push(x[i..i+1]) }
+        else { out.push("%"); std.text.push_hex_u64_upper(mut out,c.to_u64(),2) }
+    }
+    move out
+}
+// Where the password sits in an address.
+fn url_password(x:str) -> Option<(u64,u64)> {
+    let .Some(cut)=index_of(x,"://") else { return .None }
+    let from=cut+3
+    let .Some(at)=index_of(x[from..x.len()],"@",true) else { return .None }
+    let .Some(colon)=index_of(x[from..from+at],":") else { return .None }
+    .Some((from+colon+1,from+at))
+}
+fn replace_url(mut l:Link,mut secret:str,raw:str) -> bool {
+    let fresh=l.clone()
+    let found=""
+    fresh.values=[]
+    if !read_url(mut fresh,mut found,raw) { return false }
+    l=move fresh
+    secret=move found
+    true
+}
+// Whether an edit could be a single key: one letter added, removed or put in place of another.
+fn one_key(old:str,new:str) -> bool {
+    let least=std.num.min(old.len(),new.len())
+    let head:u64=0
+    while head<least && old.byte(head)==new.byte(head) { head+=1 }
+    let tail:u64=0
+    while tail<least-head && old.byte(old.len()-1-tail)==new.byte(new.len()-1-tail) { tail+=1 }
+    letters(old,head,old.len()-tail)<=1 && letters(new,head,new.len()-tail)<=1
+}
+fn letters(x:str,from:u64,to:u64) -> u64 {
+    let n:u64=0
+    for i in from..to { if x.byte(i)<128 || x.byte(i)>=192 { n+=1 } }
+    n
+}
+// The settings of an ODBC connection string that say where it goes.
+const ODBC_PLACES: [str; 10] = ["server","servername","host","hostname","address","addr","data source","dsn","dbq","filedsn"]
+fn odbc_server(x:str) -> str {
+    let out=""
+    let braced=false
+    let from:u64=0
+    for i in 0..x.len()+1 {
+        let c=if i<x.len() { x.byte(i) } else { 59 }
+        // Only a value that starts with a brace is quoted by it.
+        if c==123 { if x[from..i].trim().ends_with("=") { braced=true } } else if c==125 { braced=false }
+        if i<x.len() && (c!=59 || braced) { continue }
+        let part=x[from..i].clone()
+        from=if i<x.len() { i+1 } else { i }
+        let .Some(eq)=index_of(part,"=") else { continue }
+        let key=std.text.ascii_lower_str(part[0..eq].trim())
+        let known=false
+        for p in ODBC_PLACES { if p==key { known=true } }
+        if !known { continue }
+        let at=std.text.ascii_lower_str(part[eq+1..part.len()].trim())
+        for mark in [",",":"] {
+            if index_of(at,mark,true) is .Some(p) { if p+1<at.len() && all_digits(at[p+1..at.len()]) { at=at[0..p].clone() } }
+        }
+        if !out.is_empty() && !at.is_empty() { out.push(";") }
+        out.push(at)
+    }
+    move out
+}
+fn all_digits(x:str) -> bool {
+    for i in 0..x.len() { if x.byte(i)<48 || x.byte(i)>57 { return false } }
+    true
+}
+// Where a connection goes, as it was written.
+fn place_text(l:Link,secret:str) -> str {
+    let x=value_of(l,"host")
+    if !x.is_empty() { return move x }
+    if readable(secret_key(l.engine)) { secret.clone() } else { value_of(l,"url") }
+}
+// Whether a server is written to its end: it has a dot or something comes after it. A short name
+// alone could still be growing.
+fn host_done(l:Link,secret:str) -> bool {
+    let at=host_of(l,secret)
+    if at.is_empty() { return false }
+    if at.contains(".") || at=="localhost" { return true }
+    let x=std.text.ascii_lower_str(place_text(l,secret))
+    if index_of(x,at,true) is .Some(i) { i+at.len()<x.len() } else { true }
+}
+// The server a password goes to, without its port.
+fn host_of(l:Link,secret:str) -> str {
+    if secret_key(l.engine)=="connection" { return odbc_server(secret) }
+    let x=place_text(l,secret)
+    // Still on its way to "://".
+    if x.ends_with(":") || x.ends_with(":/") { return "" }
+    if index_of(x,"://") is .Some(i) { x=x[i+3..x.len()].clone() }
+    for end in ["/","?","#"] { if index_of(x,end) is .Some(i) { x=x[0..i].clone() } }
+    if index_of(x,"@",true) is .Some(i) { x=x[i+1..x.len()].clone() }
+    if !x.contains(",") && !x.ends_with("]") { if index_of(x,":",true) is .Some(i) { x=x[0..i].clone() } }
+    std.text.ascii_lower_str(x.trim())
+}
+// Fills the form from an address and returns the address with its password hidden, or nothing
+// when the text is not an address yet. Bullets stand for the password already known. An address
+// without them is a whole new one: nothing is carried over, so an old password cannot follow.
+fn paste_url(mut l:Link,mut secret:str,text:str) -> Option<str> {
+    let raw=text.trim().clone()
+    let .Some((from,to))=url_password(raw) else {
+        // Half-edited: bullets are not part of a real address.
+        if raw.contains("•") { return .None }
+        if !replace_url(mut l,mut secret,raw) { return .None }
+        return .Some(if l.engine==24 { "" } else if l.engine==17 { value_of(l,"url") } else { raw })
+    }
+    let piece=raw[from..to].clone()
+    let known=piece.contains("•")
+    if known {
+        let kept=unmask(secret,piece)
+        if !read_url(mut l,mut secret,"${raw[0..from]}x${raw[to..raw.len()]}") { return .None }
+        secret=if l.engine==24 { "" } else { move kept }
+    } else if !replace_url(mut l,mut secret,raw) { return .None }
+    // A MongoDB address is itself the secret and has its own field.
+    if l.engine==24 { return .Some("") }
+    .Some("${raw[0..from]}${bullets(count_chars(secret))}${raw[to..raw.len()]}")
+}
+// The password inside an address or an ODBC connection string.
+fn private_part(x:str) -> Option<(u64,u64)> {
+    if url_password(x) is .Some(p) { return .Some(p) }
+    let low=std.text.ascii_lower_str(x)
+    for key in ["pwd=","password="] {
+        let at:u64=0
+        while index_of(low[at..low.len()],key) is .Some(i) {
+            let from=at+i+key.len()
+            at=from
+            if from>key.len() && low.byte(from-key.len()-1)!=59 { continue }
+            let braced=from<x.len() && x.byte(from)==123
+            let end=index_of(x[from..x.len()],if braced { "}" } else { ";" })
+            return .Some((from,if end is .Some(e) { from+e } else { x.len() }))
+        }
+    }
+    .None
+}
+fn private_text(x:str) -> str { if private_part(x) is .Some(p) { x[p.0..p.1].clone() } else { "" } }
+fn hide_password(x:str) -> str {
+    let .Some((from,to))=private_part(x) else { return x.clone() }
+    "${x[0..from]}${bullets(count_chars(x[from..to]))}${x[to..x.len()]}"
+}
+// The real text after an edit to the hidden one.
+fn show_password(old:str,shown:str) -> str {
+    let known=if private_part(old) is .Some(p) { old[p.0..p.1].clone() } else { "" }
+    let .Some(first)=index_of(shown,"•") else { return shown.clone() }
+    let last=index_of(shown,"•",true) ?? first
+    let from=first
+    let to=last+3
+    if private_part(shown) is .Some(p) { from=p.0; to=std.num.max(p.1,to) }
+    if from>first { from=first }
+    "${shown[0..from]}${unmask(known,shown[from..to])}${shown[to..shown.len()]}"
+}
+fn write_url(l:Link,secret:str) -> str {
+    let wire=pg_wire(l.engine)
+    if !wire && l.engine!=8 && l.engine!=9 { return "" }
+    let host=value_of(l,"host")
+    let port=value_of(l,"port")
+    let user=value_of(l,"user")
+    let base=value_of(l,if wire { "dbname" } else { "database" })
+    let mode=value_of(l,"sslmode")
+    let out=if wire { "postgresql://" } else if l.engine==8 { "mysql://" } else { "mariadb://" }
+    if !user.is_empty() || !secret.is_empty() { out.push(url_part(user)); if !secret.is_empty() { out.push(":${bullets(count_chars(secret))}") }; out.push("@") }
+    out.push(if host.is_empty() { "localhost" } else { host })
+    if !port.is_empty() { out.push(":$port") }
+    out.push("/${url_part(base)}")
+    if !mode.is_empty() { out.push("?sslmode=$mode") }
+    move out
+}
+// What an address supplied, in words.
+fn url_summary(l:Link,secret:str) -> str {
+    let got:Vec<str>=[]
+    for i in inputs(l.engine) {
+        if i.key=="profile" { continue }
+        if (if i.secret { secret.is_empty() } else { value_of(l,i.key).is_empty() }) { continue }
+        got.push(if i.key=="sslmode" || i.key=="url" { i.label.clone() } else { std.text.ascii_lower_str(i.label) })
+    }
+    if got.is_empty() { return "" }
+    let last=got.pop() ?? ""
+    "Includes ${if got.is_empty() { move last } else { "${std.text.join(got,", ")} and $last" }}"
+}
+
+fn home() -> str needs { std.sys.Env } {
+    let custom=std.sys.Env.var("BLOODQUERY_HOME") ?? ""
+    if !custom.is_empty() { return move custom }
+    expand_home("~/.bloodquery")
+}
+fn read_store() -> Store needs { std.sys.Env,std.sys.Fs } {
+    let path=std.path.join(home(),"workspace.json")
+    let text=std.sys.Fs.read_text(path) ?? ""
+    if text.is_empty() { return Store {} }
+    let read:Option<Store> = try std.json.decode<Store>(text)
+    if read is .Some(s) { return move s }
+    // Never overwrite a file this version cannot read.
+    let _=std.sys.Fs.copy_file(path,"$path.unreadable") ?? 0
+    Store {}
+}
+// Written beside the old file and swapped in, readable by this user only.
+fn write_private(path:str,text:str) -> bool needs { std.sys.Fs } {
+    let made:Option<std.sys.AtomicFile> = try std.sys.AtomicFile.create(path,0o600)
+    let .Some(f)=move made else { return false }
+    let wrote:Option<()> = try f.write_all(text)
+    if wrote.is_none() { std.sys.AtomicFile.abort(move f); return false }
+    let done:Option<()> = try std.sys.AtomicFile.commit(move f)
+    done.is_some()
+}
+fn write_store(s:Store) -> bool needs { std.sys.Env,std.sys.Fs } {
+    let dir=home()
+    let made:Option<()> = try std.sys.Fs.make_dir_all(dir)
+    made.is_some() && write_private(std.path.join(dir,"workspace.json"),std.json.encode_pretty(s))
+}
+
+const VAULT: str = "BloodQuery"
+fn read_secret(id:str) -> str needs { ui.desktop.CredentialHost } {
+    let found:Option<Vec<u8>> = try ui.desktop.CredentialHost.get(VAULT,id)
+    if found is .Some(b) { return std.text.from_utf8_slice(b.view_of()) ?? "" }
+    ""
+}
+fn write_secret(id:str,secret:str) -> bool needs { ui.desktop.CredentialHost } {
+    let done:Option<bool> = try {
+        if secret.is_empty() { ui.desktop.CredentialHost.delete(VAULT,id)? } else { ui.desktop.CredentialHost.set(VAULT,id,secret)? }
+        true
+    }
+    done ?? false
+}
+
+fn ago(then:i64,now:i64) -> str {
+    if then<=0 { return "Never opened" }
+    let m=(now-then)/60
+    if m<1 { "Just now" } else if m<60 { "$m min ago" } else if m<120 { "1 hour ago" } else if m<1440 { "${m/60} hours ago" }
+    else if m<2880 { "Yesterday" } else if m<20160 { "${m/1440} days ago" } else if m<86400 { "${m/10080} weeks ago" } else { "${m/43200} months ago" }
+}
+
+test "connection URLs fill the form and secrets stay out of the saved link" {
+    provide { std.sys.Host } {
+        let l=Link {}
+        let secret=""
+        assert read_url(mut l,mut secret,"postgresql://maya:p%40ss@db.example:6543/store?sslmode=require")
+        assert secret=="p@ss" && l.name=="store" && place_of(l)=="db.example:6543"
+        assert !std.json.encode(l).contains("p@ss")
+        assert address(l,"it's")=="application_name='BloodQuery' host='db.example' port='6543' dbname='store' user='maya' password='it\\'s' sslmode='require'"
+        assert read_url(mut l,mut secret,"mysql://root@localhost/shop") && l.engine==8
+        assert address(l,"x")=="localhost\u{1f}\u{1f}root\u{1f}x\u{1f}shop"
+        assert !read_url(mut l,mut secret,"localhost")
+        let c=Link { engine:19 }
+        assert !missing(c,"").is_empty()
+        put_value(mut c,"url","https://h:8443")
+        assert address(c,"s\"")=="{\"url\":\"https://h:8443\",\"password\":\"s\\\"\"}"
+        put_value(mut c,"profile","events")
+        assert address(c,"")=="events"
+        assert ago(100,100+60*60*30)=="Yesterday"
+    }
+}
+test "the workspace file survives a round trip and keeps an unreadable copy" {
+    provide { std.sys.Host } {
+        let dir=std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path=dir.join("w.json")?
+        let text=std.json.encode(Store { theme:2,links:[Link { name:"a",saved:[Saved { name:"q",sql:"select 1" }] }] })
+        assert write_private(path,text)
+        let back=std.json.decode<Store>(std.sys.Fs.read_text(path)?)?
+        // Files from before these were remembered start with the row details closed.
+        let old=std.json.decode<Store>("{\"version\":1,\"theme\":1,\"links\":[]}")?
+        assert old.side && !old.info && old.updates
+        assert back.theme==2 && back.links[0].saved[0].sql=="select 1" && back.links[0].env==1
+    }
+}
+test "secrets round trip through the credential service" {
+    provide { ui.desktop.CredentialHost.Memory } {
+        assert read_secret("a").is_empty()
+        assert write_secret("a","s3cret") && read_secret("a")=="s3cret"
+        assert write_secret("a","") && read_secret("a").is_empty()
+    }
+}
+
+test "a pasted address stays visible with its password hidden" {
+    let l=Link {}
+    let secret=""
+    let shown=paste_url(mut l,mut secret,"postgresql://maya:p%40ss@db.example:6543/store?sslmode=require") ?? ""
+    assert shown=="postgresql://maya:••••@db.example:6543/store?sslmode=require" && secret=="p@ss"
+    // Editing the visible address keeps the hidden password.
+    let next=paste_url(mut l,mut secret,shown.replace("6543","5433")) ?? ""
+    assert secret=="p@ss" && value_of(l,"port")=="5433" && next.contains("••••@")
+    let more=paste_url(mut l,mut secret,next.replace("••••","••••!")) ?? ""
+    assert secret=="p@ss!" && more.contains("•••••@")
+    assert write_url(l,secret)==more
+    put_value(mut l,"user","a b")
+    assert write_url(l,secret).starts_with("postgresql://a%20b:")
+    assert paste_url(mut l,mut secret,"db.example").is_none()
+    assert paste_url(mut l,mut secret,"postgresql://maya••••@db.example").is_none() && secret=="p@ss!"
+    assert url_summary(l,secret)=="Includes host, port, database, user, password and SSL"
+    assert (paste_url(mut l,mut secret,"mysql://root@h/shop") ?? "")=="mysql://root@h/shop" && l.engine==8
+}
+
+test "only the password is hidden in connection strings" {
+    let mongo="mongodb+srv://maya:s3cret@cluster.example/shop"
+    assert hide_password(mongo)=="mongodb+srv://maya:••••••@cluster.example/shop"
+    assert show_password(mongo,hide_password(mongo))==mongo
+    assert show_password(mongo,"mongodb+srv://maya:••••••@other.example/shop")=="mongodb+srv://maya:s3cret@other.example/shop"
+    assert show_password(mongo,"mongodb+srv://maya:••••••x@cluster.example/shop")=="mongodb+srv://maya:s3cretx@cluster.example/shop"
+    let odbc="Driver={ODBC 18};Server=h;UID=sa;Pwd={a;b};Encrypt=yes"
+    assert hide_password(odbc)=="Driver={ODBC 18};Server=h;UID=sa;Pwd=••••};Encrypt=yes"
+    assert show_password(odbc,hide_password(odbc))==odbc
+    assert hide_password("Server=h;NotPwd=1")=="Server=h;NotPwd=1"
+    assert show_password("PWD=é1","PWD=••2;")=="PWD=é12;"
+    let l=Link {}
+    let secret=""
+    assert (paste_url(mut l,mut secret,"libsql://shop.turso.io?authToken=abc") ?? "").starts_with("libsql://shop.turso.io")
+    assert secret=="abc" && value_of(l,"url")=="libsql://shop.turso.io"
+}
+
+test "edits, servers and connection strings are told apart" {
+    assert one_key("one","ones") && one_key("ones","one") && one_key("node1.example","node2.example") && one_key("é1","è1") && one_key("","a") && one_key("a","a")
+    assert !one_key("one","two") && !one_key("one","") && !one_key("","one") && !one_key("aé","bè")
+    let l=Link { engine:13 }
+    assert host_of(l,"Driver={ODBC;Server=x};Server=tcp:DB.example,1433;UID=sa;PWD={a;Server=b}")=="tcp:db.example"
+    assert host_of(l,"DSN=sales;PWD=x")=="sales" && host_of(l,"PWD=a{b;Server=two")=="two" && host_of(l,"UID=sa;PWD=x").is_empty() && host_of(l,"").is_empty()
+    assert host_done(l,"Server=db;") && !host_done(l,"Server=db")
+    let r=Link { engine:26 }
+    put_value(mut r,"url","http://db"); assert !host_done(r,"")
+    put_value(mut r,"url","http://db:9200"); assert host_done(r,"") && host_of(r,"")=="db"
+    put_value(mut r,"url","http://db.example"); assert host_done(r,"")
+}

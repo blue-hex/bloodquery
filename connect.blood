@@ -1,0 +1,408 @@
+namespace bloodquery
+
+// ---- Connections
+fn in_group(a:App,l:Link) -> bool {
+    if a.group==1 && ENVIRONMENTS[std.num.min(l.env,3)]!=a.group_name { return false }
+    if a.group==2 && l.folder!=a.group_name { return false }
+    matches(l.name,a.find) || matches(engine_name(l.engine),a.find) || matches(place_of(l),a.find)
+}
+fn folders(a:App) -> Vec<str> {
+    let out:Vec<str>=[]
+    for l in a.links { if !l.folder.is_empty() && !out.contains(l.folder) { out.push(l.folder.clone()) } }
+    out.sort()
+    move out
+}
+fn home_side(a:App,mut v:ui.View<Msg>) {
+    let light=a.light
+    let dirs=folders(a)
+    v.col("side",ui.Box { w:.Fixed(LEFT),h:.Fill,style:fill(light,mut v,PANEL),gap:2.0,pad:ui.Insets { left:10.0,right:10.0,top:12.0,bottom:0.0,specified:true } }) { mut v =>
+        v.row("head",ui.Box { h:.Fixed(36.0),align:.Center,pad:ui.Insets { left:10.0,right:0.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+            v.text_box("name","Browse",.Fill,.Fixed(16.0),font(light,mut v,MUTED,ui.FACE_MEDIUM,12.0))
+            panel_button(light,mut v,"hide","panel-left",.Sidebar)
+        }
+        side_row(light,mut v,"all","database","All connections","${a.links.len()}",a.group==0,.Group(0,""))
+        let counted=false
+        for e in [3u64,2,1] {
+            let n=in_env(a,e)
+            if n==0 { continue }
+            if !counted { counted=true; side_head(light,mut v,"env","Environment","") }
+            let name=ENVIRONMENTS[e]
+            side_row(light,mut v,"e$e",ENV_ICONS[e],name,"$n",a.group==1 && a.group_name==name,.Group(1,name.clone()))
+        }
+        if !dirs.is_empty() { side_head(light,mut v,"dirs","Folders","") }
+        for i in 0..dirs.len() {
+            let n:u64=0
+            for l in a.links { if l.folder==dirs[i] { n+=1 } }
+            side_row(light,mut v,"d$i","folder",dirs[i],"$n",a.group==2 && a.group_name==dirs[i],.Group(2,dirs[i].clone()))
+        }
+    }
+}
+fn in_env(a:App,e:u64) -> u64 {
+    let n:u64=0
+    for l in a.links { if l.env==e { n+=1 } }
+    n
+}
+fn home_rail(a:App,mut v:ui.View<Msg>) {
+    let light=a.light
+    let dirs=folders(a)
+    v.col("rail",ui.Box { style:fill(light,mut v,PANEL),..rail_box() }) { mut v =>
+        panel_button(light,mut v,"show","panel-left",.Sidebar)
+        rail_button(light,mut v,"all","database","All",a.group==0)
+        v.on_click(.Group(0,""))
+        for e in [3u64,2,1] {
+            if in_env(a,e)==0 { continue }
+            let name=ENVIRONMENTS[e]
+            rail_button(light,mut v,"e$e",ENV_ICONS[e],name,a.group==1 && a.group_name==name)
+            v.on_click(.Group(1,name.clone()))
+        }
+        for i in 0..std.num.min(dirs.len(),8) {
+            rail_button(light,mut v,"d$i","folder",shorten(dirs[i],9),a.group==2 && a.group_name==dirs[i])
+            v.on_click(.Group(2,dirs[i].clone()))
+        }
+    }
+}
+fn home_page(a:App,mut v:ui.View<Msg>,w:f32) {
+    let light=a.light
+    let dirs=folders(a)
+    if a.side { home_side(a,mut v) } else { home_rail(a,mut v) }
+    rule(light,mut v,"left",true)
+    // One calm column. What you have, then what you did last, and nothing else.
+    let width=w-1.0-(if a.side { LEFT } else { RAIL })
+    let room=std.num.min<f32>(width-96.0,880.0)
+    let edge=(width-room)/2.0
+    v.col("work",ui.Box { w:.Fixed(width),h:.Fill,gap:22.0,pad:ui.Insets { left:edge,right:edge,top:56.0,bottom:0.0,specified:true } }) { mut v =>
+        v.row("title",ui.Box { h:.Fixed(36.0),align:.Center,gap:8.0 }) { mut v =>
+            v.text_box("words",if a.group==0 { "Connections" } else { a.group_name.clone() },.Fill,.Fixed(34.0),font(light,mut v,INK,ui.FACE_SEMIBOLD,28.0))
+            if a.links.len()>8 { search_box(light,mut v,"find","Find a connection",a.find,.Fixed(190.0)) { move x => .Find(move x) } }
+            button(light,mut v,"new","New","plus",.NewLink,1)
+        }
+        v.scroll("list",ui.Box { h:.Fill }) { mut v =>
+            let any=false
+            let cols=std.num.max(((room+12.0)/232.0).to_u64(),1)
+            let each=(room-12.0*(cols-1).to_f32())/cols.to_f32()
+            // Folders first, then everything that is not in one.
+            for d in 0..dirs.len()+1 {
+                let dir=if d<dirs.len() { dirs[d].clone() } else { "" }
+                let shown:Vec<u64>=[]
+                for i in 0..a.links.len() { if a.links[i].folder==dir && in_group(a,a.links[i]) { shown.push(i) } }
+                if shown.is_empty() { continue }
+                any=true
+                if !dirs.is_empty() && a.group!=2 { home_head(light,mut v,"h$d",if dir.is_empty() { "Other" } else { dir.clone() }) }
+                let at:u64=0
+                while at<shown.len() {
+                    v.row("r$d-$at",ui.Box { gap:12.0,h:.Fixed(CARD) }) { mut v =>
+                        for k in at..std.num.min(at+cols,shown.len()) { link_card(a,shown[k],mut v,each) }
+                    }
+                    v.spacer("s$d-$at",.Fill,.Fixed(12.0))
+                    at+=cols
+                }
+                v.spacer("after$d",.Fill,.Fixed(12.0))
+            }
+            if !any { v.text("none",if a.find.is_empty() { "Nothing here yet." } else { "Nothing matches “${shorten(a.find,40)}”." },font(light,mut v,MUTED)); return }
+            if a.find.is_empty() { home_recent(a,mut v) }
+            v.spacer("end",.Fill,.Fixed(40.0))
+        }
+    }
+}
+fn home_head(light:bool,mut v:ui.View<Msg>,k:str,label:str) {
+    v.text_box(k,label,.Fill,.Fixed(26.0),font(light,mut v,MUTED,ui.FACE_MEDIUM,12.0))
+}
+const CARD: f32 = 118.0
+fn link_card(a:App,i:u64,mut v:ui.View<Msg>,w:f32) {
+    let light=a.light
+    let l=a.links[i]
+    let st=v.style(ui.Style { bg:.Some(color(light,PAPER)),hover_bg:.Some(color(light,STRIPE)),radius:10.0,border_w:1.0,border:.Some(color(light,LINE)),clip_children:true })
+    let live=open_index(a,l.id) is .Some(_)
+    let small=font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)
+    v.col("c$i",ui.Box { w:.Fixed(w),h:.Fixed(CARD),style:st,pad:ui.Insets { left:14.0,right:10.0,top:12.0,bottom:12.0,specified:true } }) { mut v =>
+        let over=v.hover_within(v.scope_id())
+        v.row("top",ui.Box { h:.Fixed(30.0),align:.Center }) { mut v =>
+            logo(a,mut v,"logo",l.engine,30.0)
+            v.space()
+            // Quiet until the pointer is here. A right click opens the same menu.
+            v.row("more",ui.Box { w:.Fixed(26.0),h:.Fixed(26.0),align:.Center,justify:.Center,style:v.style(ui.Style { hover_bg:.Some(color(light,PICK)),radius:6.0 }) }) { mut v => if over { icon(light,mut v,"icon","more",MUTED) } }
+            v.on_click(.Menu(LINK,i,-1.0,-1.0))
+            v.on_drag { ev => if ev.kind is .Start { .Some(.Menu(LINK,i,ev.rect.x,ev.rect.y+ev.rect.h+4.0)) } else { .None } }
+        }
+        v.space()
+        v.row("line",ui.Box { h:.Fixed(18.0),align:.Center,gap:7.0 }) { mut v =>
+            v.text_box("name",l.name,.Fill,.Fixed(18.0),font(light,mut v,INK,ui.FACE_MEDIUM,14.0))
+            if l.env>1 { env_tag(light,mut v,l.env) }
+        }
+        v.spacer("air",.Fill,.Fixed(3.0))
+        v.row("end",ui.Box { h:.Fixed(16.0),align:.Center,gap:6.0 }) { mut v =>
+            v.text_box("place",place_of(l),.Fill,.Fixed(16.0),small)
+            if live { v.text("used","Open",font(light,mut v,OK,ui.FACE_MEDIUM,12.0)) } else if l.used>0 { v.text("used",ago(l.used,seen(a)),small) }
+        }
+    }
+    v.on_click(.OpenLink(i))
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button,.. } => if button is .Right { .Send(.Menu(LINK,i,ev.rect.x+ev.x,ev.rect.y+ev.y)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+// Queries run in any database, newest first, each only once.
+struct Again { link: u64, ix: u64, at: i64, sql: str }
+fn recent_queries(a:App,most:u64) -> Vec<Again> {
+    let out:Vec<Again>=[]
+    while out.len()<most {
+        let best:Option<Again> = .None
+        for i in 0..a.links.len() {
+            if !in_group(a,a.links[i]) { continue }
+            for j in 0..a.links[i].history.len() {
+                let p=a.links[i].history[j]
+                if !p.ok || p.sql.trim().is_empty() { continue }
+                let taken=false
+                for x in out { if x.link==i && x.sql==p.sql { taken=true; break } }
+                if taken { continue }
+                let newer=if best is .Some(b) { p.at>=b.at } else { true }
+                if newer { best=.Some(Again { link:i,ix:j,at:p.at,sql:p.sql.clone() }) }
+            }
+        }
+        let .Some(b)=move best else { break }
+        out.push(move b)
+    }
+    move out
+}
+fn home_recent(a:App,mut v:ui.View<Msg>) {
+    let light=a.light
+    let recent=recent_queries(a,4)
+    if recent.is_empty() { return }
+    let st=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:6.0,clip_children:true })
+    home_head(light,mut v,"recent","Recent queries")
+    for k in 0..recent.len() {
+        let q=recent[k]
+        v.row("q$k",ui.Box { h:.Fixed(34.0),align:.Center,gap:10.0,style:st,pad:ui.Insets.xy(6.0,0.0) }) { mut v =>
+            logo(a,mut v,"logo",a.links[q.link].engine,18.0)
+            v.text_box("sql",shorten(q.sql.trim().replace("\n"," "),160),.Fill,.Fixed(17.0),font(light,mut v,INK,MONO,12.0))
+            v.text("when",ago(q.at,seen(a)),font(light,mut v,MUTED,ui.FACE_REGULAR,12.0))
+        }
+        v.on_click(.Rerun(q.link,q.ix))
+    }
+}
+fn seen(a:App) -> i64 { a.now }
+
+// ---- Connection form
+fn connect_page(a:App,mut v:ui.View<Msg>,w:f32) {
+    let light=a.light
+    let f=a.form
+    let form_w=std.num.min<f32>(468.0,w*0.46)
+    let width=w-form_w-1.0
+    let cols=std.num.max(((width-72.0)/196.0).to_u64(),2)
+    let each=(width-80.0-8.0*(cols-1).to_f32())/cols.to_f32()
+    let plain=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:8.0,clip_children:true })
+    let chosen=v.style(ui.Style { bg:.Some(color(light,PICK)),radius:8.0,clip_children:true })
+    let name=font(light,mut v,INK,ui.FACE_MEDIUM)
+    v.col("work",ui.Box { w:.Fixed(width),h:.Fill,gap:14.0,pad:ui.Insets { left:40.0,right:40.0,top:28.0,bottom:0.0,specified:true } }) { mut v =>
+        v.row("title",ui.Box { h:.Fixed(36.0),align:.Center,gap:12.0 }) { mut v =>
+            v.text_box("words",if f.link.id.is_empty() { "Choose a database" } else { "Edit connection" },.Fill,.Fixed(32.0),font(light,mut v,INK,ui.FACE_SEMIBOLD,24.0))
+            search_box(light,mut v,"find","Find one of 23 types",f.find,.Fixed(std.num.min<f32>(230.0,width*0.4))) { move x => .FindEngine(move x) }
+        }
+        v.scroll("list",ui.Box { h:.Fill }) { mut v =>
+            for g in 0..4 {
+                let list:Vec<i32>=[]
+                for code in PICKER { if family(code)==g && matches(engine_name(code),f.find) { list.push(code) } }
+                if list.is_empty() { continue }
+                v.col("g$g",ui.Box { gap:4.0 }) { mut v =>
+                    v.text_box("name",FAMILIES[g],.Fill,.Fixed(16.0),font(light,mut v,MUTED,ui.FACE_MEDIUM,12.0))
+                    let at:u64=0
+                    while at<list.len() {
+                        v.row("r$at",ui.Box { gap:8.0,h:.Fixed(48.0) }) { mut v =>
+                            for k in at..std.num.min(at+cols,list.len()) {
+                                let code=list[k]
+                                v.row("e$code",ui.Box { w:.Fixed(each),h:.Fixed(48.0),align:.Center,gap:11.0,style:if code==f.link.engine { chosen } else { plain },pad:ui.Insets.xy(9.0,0.0) }) { mut v =>
+                                    logo(a,mut v,"logo",code,30.0)
+                                    v.text_box("name",engine_name(code),.Fill,.Fixed(18.0),name)
+                                }
+                                v.on_click(.PickEngine(code))
+                            }
+                        }
+                        at+=cols
+                    }
+                    v.spacer("after",.Fill,.Fixed(12.0))
+                }
+            }
+        }
+    }
+    rule(light,mut v,"line",true)
+    form_panel(a,mut v,form_w)
+}
+fn form_label(light:bool,mut v:ui.View<Msg>,k:str,label:str) {
+    v.text_box(k,label,.Fill,.Fixed(16.0),font(light,mut v,MUTED,ui.FACE_MEDIUM,12.0))
+}
+fn labelled(light:bool,mut v:ui.View<Msg>,k:str,label:str,hint:str,value:str,width:ui.Sizing) {
+    let id=k.clone()
+    v.col(k,ui.Box { w:width,gap:5.0 }) { mut v =>
+        form_label(light,mut v,"label",label)
+        v.field("field",hint,value,field_style(light,mut v,34.0,ui.FACE_REGULAR,value.is_empty())) { move x => .FormText(id.clone(),move x) }
+    }
+}
+// Addresses and connection strings stay readable; only the password in them is hidden.
+fn readable(key:str) -> bool { key=="uri" || key=="connection" }
+fn secret_field(light:bool,mut v:ui.View<Msg>,k:str,label:str,hint:str,secret:str,show:bool,width:ui.Sizing) {
+    let id=k.clone()
+    v.col(k,ui.Box { w:width,gap:5.0 }) { mut v =>
+        v.row("top",ui.Box { h:.Fixed(16.0),align:.Center }) { mut v =>
+            form_label(light,mut v,"label",label)
+            if !secret.is_empty() {
+                v.text("show",if show { "Hide" } else { "Show" },v.style(ui.Style { font:ui.Font.sized(12.0,ui.FACE_MEDIUM),color:.Some(color(light,MUTED)),hover_color:.Some(color(light,INK)) }))
+                v.on_click(.FormShow)
+            }
+        }
+        let whole=!readable(k)
+        v.field("field",hint,if show { secret.clone() } else if whole { bullets(count_chars(secret)) } else { hide_password(secret) },field_style(light,mut v,34.0,if whole { ui.FACE_REGULAR } else { MONO },secret.is_empty())) { move x => .FormText(id.clone(),move x) }
+        if !show && whole {
+            // Typing happens at the end, where bullets and characters line up.
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Key { key,.. } => if key is .Left | .Right | .Home | .End | .Up | .Down | .Delete { .Take } else { .Pass }
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+fn form_section(light:bool,mut v:ui.View<Msg>,k:str,label:str) {
+    v.col(k,ui.Box { pad:ui.Insets { left:0.0,right:0.0,top:12.0,bottom:0.0,specified:true } }) { mut v =>
+        v.text_box("name",label,.Fill,.Fixed(19.0),font(light,mut v,INK,ui.FACE_SEMIBOLD,14.0))
+    }
+}
+// Host with port, and user with password, share a line.
+fn form_inputs(a:App,mut v:ui.View<Msg>,k:str,list:Vec<Input>,full:f32) {
+    let light=a.light
+    let f=a.form
+    let i:u64=0
+    while i<list.len() {
+        let p=list[i]
+        let pair=i+1<list.len() && (list[i+1].narrow || p.key=="user" && list[i+1].secret)
+        v.row("$k$i",ui.Box { gap:12.0 }) { mut v =>
+            for j in i..i+(if pair { 2 } else { 1 }) {
+                let q=list[j]
+                let x=if !pair { full } else if list[i+1].narrow { if q.narrow { 92.0 } else { full-104.0 } } else { (full-12.0)/2.0 }
+                if q.secret { secret_field(light,mut v,q.key,q.label,q.hint,f.secret,f.show,.Fixed(x)) }
+                else { labelled(light,mut v,q.key,q.label,q.hint,value_of(f.link,q.key),.Fixed(x)) }
+            }
+        }
+        i+=if pair { 2 } else { 1 }
+    }
+}
+const SSL_VALUES: [str; 4] = ["","require","verify-full","disable"]
+const SSL_NAMES: [str; 4] = ["Automatic","Require","Verify","Off"]
+fn form_panel(a:App,mut v:ui.View<Msg>,w:f32) {
+    let light=a.light
+    let f=a.form
+    let l=f.link
+    let code=l.engine
+    let full=w-64.0
+    let panel=fill(light,mut v,PANEL)
+    let dim=font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)
+    let server:Vec<Input>=[]
+    let sign:Vec<Input>=[]
+    let other:Vec<Input>=[]
+    let ssl=false
+    for i in inputs(code) {
+        if i.key=="sslmode" { ssl=true }
+        else if i.key=="profile" { other.push(i.clone()) }
+        else if i.secret || i.key=="user" { sign.push(i.clone()) }
+        else { server.push(i.clone()) }
+    }
+    v.col("form",ui.Box { w:.Fixed(w),h:.Fill,style:panel }) { mut v =>
+        v.scroll("fields",ui.Box { h:.Fill,pad:ui.Insets { left:32.0,right:32.0,top:26.0,bottom:20.0,specified:true },gap:12.0 }) { mut v =>
+            v.row("head",ui.Box { h:.Fixed(44.0),align:.Center,gap:13.0 }) { mut v =>
+                logo(a,mut v,"logo",code,44.0)
+                v.col("names",ui.Box { gap:2.0 }) { mut v =>
+                    v.text_box("name",engine_name(code),.Fill,.Fixed(24.0),font(light,mut v,INK,ui.FACE_SEMIBOLD,19.0))
+                    v.text_box("what",if code<13 { "Browse, edit and query" } else if code==16 { "Needs the duckdb Python package" } else { "Uses the driver installed on this computer" },.Fill,.Fixed(16.0),font(light,mut v,MUTED))
+                }
+            }
+            if code<=2 || code==8 || code==9 || (code>=10 && code<=12) {
+                let hint=if code==8 { "mysql" } else if code==9 { "mariadb" } else { "postgresql" }
+                let read=!f.url.is_empty() && f.url.contains("://")
+                let said=if read { url_summary(l,f.secret) } else { "" }
+                let good=!said.is_empty()
+                v.col("url",ui.Box { gap:6.0 }) { mut v =>
+                    form_label(light,mut v,"label","Connection URL")
+                    v.field("field","$hint://user:password@host/database",f.url,field_style(light,mut v,38.0,MONO,f.url.is_empty())) { move x => .FormUrl(move x) }
+                    v.row("said",ui.Box { h:.Fixed(17.0),gap:6.0,align:.Center }) { mut v =>
+                        if f.url.is_empty() { v.text("text","Paste one to fill in everything below, or type the details yourself.",dim) }
+                        else if good {
+                            icon(light,mut v,"icon","check",OK,14.0)
+                            v.text_box("text",said,.Fill,.Fixed(16.0),font(light,mut v,OK,ui.FACE_MEDIUM,12.0))
+                        } else {
+                            icon(light,mut v,"icon","warning",TINT_INK,14.0)
+                            v.text_box("text","Not a connection URL yet. It starts with $hint://",.Fill,.Fixed(16.0),font(light,mut v,TINT_INK,ui.FACE_MEDIUM,12.0))
+                        }
+                    }
+                }
+            }
+            if !server.is_empty() {
+                form_section(light,mut v,"server",if code==6 || code==16 { "File" } else { "Server" })
+                form_inputs(a,mut v,"in",server,full)
+            }
+            if code==6 || code==16 {
+                v.row("files",ui.Box { gap:8.0 }) { mut v =>
+                    if !(std.os.target() is .Linux) { button(light,mut v,"choose","Choose file…","folder",.FormFile(false)) }
+                    if !(std.os.target() is .Linux) && code==6 { button(light,mut v,"make","New database…","plus",.FormFile(true)) }
+                }
+            }
+            if ssl {
+                let mode=value_of(l,"sslmode")
+                let known=mode=="prefer"
+                for x in SSL_VALUES { if x==mode { known=true } }
+                v.col("ssl",ui.Box { gap:5.0 }) { mut v =>
+                    form_label(light,mut v,"label","SSL encryption")
+                    v.row("modes",ui.Box { w:.Fill,..segments(light,mut v) }) { mut v =>
+                        for i in 0..4 {
+                            let x=SSL_VALUES[i]
+                            segment(light,mut v,"m$i",SSL_NAMES[i],mode==x || i==0 && mode=="prefer",.Fill,.FormText("sslmode",x.clone()))
+                        }
+                        // Rarer modes, such as verify-ca, arrive in an address and are kept.
+                        if !known { segment(light,mut v,"own",mode,true,.Fill,.Nothing) }
+                    }
+                }
+            }
+            if !sign.is_empty() {
+                form_section(light,mut v,"sign","Sign in")
+                form_inputs(a,mut v,"sg",sign,full)
+                if !secret_key(code).is_empty() {
+                    v.row("safe",ui.Box { h:.Fixed(16.0),gap:6.0,align:.Center }) { mut v =>
+                        icon(light,mut v,"icon","lock",MUTED,14.0)
+                        v.text("text",if std.os.target() is .MacOs { "Saved in your Mac’s keychain, never in a file" } else { "Kept in memory until you quit, never in a file" },dim)
+                    }
+                }
+            }
+            if !other.is_empty() { form_inputs(a,mut v,"ot",other,full) }
+            form_section(light,mut v,"organise","Organise")
+            v.row("called",ui.Box { gap:12.0 }) { mut v =>
+                labelled(light,mut v,"name","Name",engine_name(code),l.name,.Fixed((full-12.0)/2.0))
+                labelled(light,mut v,"folder","Folder","Optional",l.folder,.Fixed((full-12.0)/2.0))
+            }
+            v.col("env",ui.Box { gap:5.0 }) { mut v =>
+                form_label(light,mut v,"label","Environment")
+                v.row("list",ui.Box { w:.Fill,..segments(light,mut v) }) { mut v =>
+                    for e in 1..4 { segment(light,mut v,"e$e",ENVIRONMENTS[e],l.env==e,.Fill,.FormEnv(e)) }
+                }
+            }
+            check(light,mut v,"guard","Preview changes","Asks first unless it is clearly a single plain read",l.guard,.FormGuard)
+        }
+        rule(light,mut v,"over")
+        v.col("end",ui.Box { gap:10.0,pad:ui.Insets.xy(32.0,14.0) }) { mut v =>
+            if !f.note.is_empty() {
+                v.row("note",ui.Box { gap:8.0 }) { mut v =>
+                    let role=if f.testing { MUTED } else if f.good { OK } else { TINT_INK }
+                    icon(light,mut v,"icon",if f.testing { "clock" } else if f.good { "check" } else { "warning" },role)
+                    v.text("text",wrap(shorten(f.note,420),((w-90.0)/7.0).to_u64()),font(light,mut v,role,ui.FACE_MEDIUM))
+                }
+            }
+            v.row("buttons",ui.Box { h:.Fixed(32.0),align:.Center,gap:8.0 }) { mut v =>
+                button(light,mut v,"test","Test connection","",.TestLink)
+                v.space()
+                button(light,mut v,"cancel","Cancel","",.CloseForm)
+                button(light,mut v,"save","Save and open","",.SaveLink(true),1)
+            }
+        }
+    }
+}

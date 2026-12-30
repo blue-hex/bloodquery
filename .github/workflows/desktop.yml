@@ -213,7 +213,7 @@ jobs:
           if ((Get-ItemProperty $key).DisplayVersion -ne $env:VERSION) { throw 'Wrong installed version' }
           Add-Type -AssemblyName System.Drawing
           $bmp = [Drawing.Icon]::ExtractAssociatedIcon("$app\BloodQuery.exe").ToBitmap()
-          $pixel = $bmp.GetPixel([int]($bmp.Width/2), [int]($bmp.Height*0.4))
+          $pixel = $bmp.GetPixel([int]($bmp.Width/2), [int]($bmp.Height*0.14))
           if ($pixel.R -lt 170 -or $pixel.G -gt 90) { throw 'Missing crimson BloodQuery icon' }
           $png = Join-Path $env:RUNNER_TEMP 'installed.png'
           $p = Start-Process "$app\BloodQuery.exe" -ArgumentList "--headless-render `"$png`" --frames 2" -Wait -PassThru

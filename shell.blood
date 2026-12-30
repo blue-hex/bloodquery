@@ -1,0 +1,859 @@
+namespace bloodquery
+
+fn key(n:u32) -> ui.KeyIn { ui.KeyIn.Char { ch:n } }
+fn cmd() -> ui.Mods { ui.Mods { cmd:true } }
+// White or dark brand marks are masks, uploaded once and drawn on the brand colour.
+fn logo(a:App,mut v:ui.View<Msg>,k:str,code:i32,size:f32) {
+    let e=engine(code)
+    let tile=v.style(ui.Style { bg:.Some(ui.Color.from_rgb(e.tile,1.0)),radius:size*0.24,clip_children:true })
+    let at=e.logo*2-(if size>28.0 { 1 } else { 0 })
+    v.row(k,ui.Box { w:.Fixed(size),h:.Fixed(size),align:.Center,justify:.Center,style:tile }) { mut v =>
+        let id=a.art.get_cloned(at) ?? ui.ImageId.none()
+        if id.is_none() {
+            v.text("mark",e.mark,v.style(ui.Style { font:ui.Font.sized(size*0.42,ui.FACE_SEMIBOLD),color:.Some(ui.Color.from_rgb(e.ink,1.0)) }))
+        } else { let art=size*0.68; v.image("mark",ui.Size { w:art,h:art },id) }
+    }
+}
+// Opens a popup under itself.
+fn menu_button(light:bool,mut v:ui.View<Msg>,k:str,label:str,mark:str,kind:u64,arg:u64 = 0,caret:bool = false) {
+    let st=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:7.0 })
+    let words=font(light,mut v,INK,ui.FACE_MEDIUM)
+    let w=22.0+v.measure_text(label,ui.Font.sized(13.0,ui.FACE_MEDIUM))
+    if !mark.is_empty() { w+=22.0 }
+    if caret { w+=20.0 }
+    v.row(k,ui.Box { w:.Fixed(w),h:.Fixed(30.0),align:.Center,justify:.Center,gap:6.0,style:st }) { mut v =>
+        if !mark.is_empty() { icon(light,mut v,"icon",mark,MUTED) }
+        v.text("label",label,words)
+        if caret { icon(light,mut v,"caret","down",MUTED,14.0) }
+    }
+    v.on_click(.Menu(kind,arg,-1.0,-1.0))
+    v.on_drag { ev => if ev.kind is .Start { .Some(.Menu(kind,arg,ev.rect.x,ev.rect.y+ev.rect.h+4.0)) } else { .None } }
+}
+
+fn draw(a:App,mut v:ui.View<Msg>) needs { Driver } {
+    let light=a.light
+    let w=v.width()
+    let h=v.height()
+    // Overlays are laid over the page, so opening one never moves it.
+    v.stack("app",ui.Box { h:.Fill,style:fill(light,mut v,PAPER) }) { mut v =>
+        v.col("base",ui.Box { h:.Fill }) { mut v =>
+            top_bar(a,mut v,w)
+            v.row("main",ui.Box { h:.Fill }) { mut v =>
+                if a.home {
+                    if a.form.on { connect_page(a,mut v,w) } else { home_page(a,mut v,w) }
+                } else if a.at<a.dbs.len() { database_page(a,a.dbs[a.at],mut v,w) }
+            }
+            status_bar(a,mut v,w)
+        }
+        shortcuts(a,mut v,w)
+        if a.jump.on { jumper(a,mut v,w,h) }
+        if a.menu.kind!=0 { popup(a,mut v,w,h) }
+        if a.removing is .Some(i) { if i<a.links.len() { remove_dialog(a,i,mut v) } }
+        if !a.home && a.at<a.dbs.len() {
+            if a.dbs[a.at].exporting { export_dialog(a.dbs[a.at],mut v) }
+            if a.dbs[a.at].asking!=0 { ask_dialog(a.dbs[a.at],mut v) }
+        }
+        if !a.problem.is_empty() { toast(a,mut v,w,h) }
+    }
+}
+// A dialog hides the page's shortcuts, so each layer declares its own.
+fn everywhere(mut v:ui.View<Msg>) {
+    let shift=ui.Mods { cmd:true,shift:true }
+    for i in 0..9 { v.key(key(49+i.to_u32()),cmd(),.Go(i)) }
+    v.key(key(110),cmd(),.NewLink)
+    v.key(key(111),cmd(),.Home)
+    v.key(key(108),shift,.Theme)
+    v.key(key(119),cmd(),.CloseFront)
+}
+fn shortcuts(a:App,mut v:ui.View<Msg>,w:f32) {
+    let none=ui.Mods {}
+    let shift=ui.Mods { cmd:true,shift:true }
+    everywhere(mut v)
+    v.key(key(107),cmd(),.Jump(true))
+    v.key(.Tab,ui.Mods { ctrl:true },.NextTab(true)); v.key(.Tab,ui.Mods { ctrl:true,shift:true },.NextTab(false))
+    v.key(key(93),shift,.NextTab(true)); v.key(key(91),shift,.NextTab(false))
+    v.key(.Right,ui.Mods { cmd:true,opt:true },.NextDb(true)); v.key(.Left,ui.Mods { cmd:true,opt:true },.NextDb(false))
+    if a.home {
+        if a.form.on { v.key(.Escape,none,.CloseForm); v.key(.Enter,none,.SaveLink(true)); v.key(.Enter,cmd(),.SaveLink(true)) }
+        return
+    }
+    if a.at>=a.dbs.len() { return }
+    let s=a.dbs[a.at]
+    if s.status!=1 { if s.status==2 { v.key(.Enter,none,.Reconnect) }; return }
+    v.key(key(116),cmd(),.NewQuery)
+    v.key(key(98),cmd(),.Sidebar); v.key(key(105),cmd(),.Inspector)
+    if s.draft.active { v.key(.Escape,none,.DiscardCell); v.key(.Enter,none,.ApplyCell); v.key(.Enter,cmd(),.ApplyCell); return }
+    v.key(key(114),cmd(),if s.mode==3 { .Run } else { .Refresh })
+    v.key(key(101),cmd(),.Export)
+    v.key(key(46),cmd(),.Stop)
+    v.key(key(99),cmd(),.Copy(0))
+    let (left,right)=sides(a,s,w)
+    let rows=grid_rows(s,v.height(),w-left-right)
+    v.key(.Enter,cmd(),.Run)
+    v.key(key(115),cmd(),.Menu(NAME,0,-1.0,-1.0))
+    v.key(key(102),shift,.Tidy)
+    if s.mode==4 {
+        let z=diagram_zoom(s,w-left-right,std.num.max<f32>(grid_room(s,v.height())+HEAD,60.0))
+        for c in [61u32,43] { v.key(key(c),cmd(),.DiagramZoom(z*1.25,z,0.0,0.0)); v.key(key(c),shift,.DiagramZoom(z*1.25,z,0.0,0.0)) }
+        v.key(key(45),cmd(),.DiagramZoom(z/1.25,z,0.0,0.0))
+        v.key(key(48),cmd(),.DiagramFit)
+        return
+    }
+    if s.mode==0 {
+        v.key(key(102),cmd(),.Filters)
+        if filters_open(s) { v.key(.Enter,none,.Refresh); v.key(.Escape,none,.Fold) }
+        else { v.key(.Enter,none,.StartCell(s.selected,s.col,entry_id())) }
+        v.key(.PageDown,none,.Page(true)); v.key(.PageUp,none,.Page(false))
+    }
+    v.key(.Up,none,.MoveRow(false,rows)); v.key(.Down,none,.MoveRow(true,rows))
+    v.key(.Left,none,.MoveCol(false,w-left-right-12.0)); v.key(.Right,none,.MoveCol(true,w-left-right-12.0))
+}
+fn has_rows(s:State) -> bool { (s.mode==0 || s.mode==3) && !s.grid.names.is_empty() }
+fn sides(a:App,s:State,w:f32) -> (f32,f32) {
+    let left=if a.side { LEFT+1.0 } else { RAIL+1.0 }
+    let right=if a.info && has_rows(s) && w-left>RIGHT+480.0 { RIGHT+1.0 } else { 0.0 }
+    (left,right)
+}
+
+fn top_bar(a:App,mut v:ui.View<Msg>,w:f32) needs { Driver } {
+    let light=a.light
+    let bar=fill(light,mut v,BAR)
+    let quiet=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:8.0,clip_children:true })
+    let live=v.style(ui.Style { bg:.Some(color(light,PICK)),radius:8.0,clip_children:true })
+    let strong=font(light,mut v,INK,ui.FACE_SEMIBOLD)
+    let soft=font(light,mut v,MUTED,ui.FACE_MEDIUM)
+    let small=font(light,mut v,MUTED,ui.FACE_REGULAR,11.0)
+    // Full screen has no window buttons to make room for.
+    let pad:f32=if std.os.target() is .MacOs && Driver.full_screen()==0 { 84.0 } else { 12.0 }
+    v.row("top",ui.Box { h:.Fixed(TOP),align:.Center,gap:4.0,style:bar,pad:ui.Insets { left:pad,right:12.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+        v.row("home",ui.Box { w:.Fixed(40.0),h:.Fixed(34.0),align:.Center,justify:.Center,style:if a.home { live } else { quiet } }) { mut v =>
+            let id=a.art.get_cloned(0) ?? ui.ImageId.none()
+            if id.is_none() { icon(light,mut v,"mark","table",BRAND,20.0) } else { v.image("mark",ui.Size { w:26.0,h:26.0 },id) }
+        }
+        v.on_click(.Home)
+        let room=w-pad-12.0-44.0-34.0-120.0-38.0-16.0
+        let wide:Vec<f32>=[]
+        let need:f32=0.0
+        for d in a.dbs {
+            let x=88.0+std.num.min<f32>(v.measure_text(d.link.name,ui.Font.sized(13.0,ui.FACE_SEMIBOLD)),150.0)
+            if d.link.env>1 { x+=8.0+12.0+v.measure_text(ENVIRONMENTS[d.link.env],ui.Font.sized(11.0,ui.FACE_MEDIUM)) }
+            wide.push(x)
+            need+=x+4.0
+        }
+        // Tabs shrink to their logo and name, then the rest move into a menu.
+        let tight=need>room
+        let left=if tight { room-40.0 } else { room }
+        let hidden=false
+        for i in 0..a.dbs.len() {
+            let d=a.dbs[i]
+            let on=!a.home && i==a.at
+            let x=if tight { std.num.min<f32>(wide[i],std.num.max<f32>(left/(a.dbs.len()).to_f32()-4.0,92.0)) } else { wide[i] }
+            if left<x+4.0 && !on { hidden=true; continue }
+            left-=x+4.0
+            v.row_ix(i,ui.Box { w:.Fixed(x),h:.Fixed(34.0),align:.Center,gap:8.0,style:if on { live } else { quiet },pad:ui.Insets.xy(9.0,0.0) }) { mut v =>
+                logo(a,mut v,"logo",d.link.engine,20.0)
+                v.text_box("name",d.link.name,.Fill,.Fixed(18.0),if on { strong } else { soft })
+                if d.link.env>1 && (!tight || on) { env_tag(light,mut v,d.link.env) }
+                let over=v.hover_within(v.scope_id())
+                v.row("end",ui.Box { w:.Fixed(22.0),h:.Fixed(18.0),align:.Center,justify:.Center,style:v.style(ui.Style { radius:5.0,hover_bg:.Some(color(light,SOFT)) }) }) { mut v =>
+                    if over { icon(light,mut v,"x","close",MUTED,13.0) }
+                    else if i<9 && !tight { v.text("n",if std.os.target() is .MacOs { "⌘${i+1}" } else { "${i+1}" },small) }
+                }
+                v.on_click(.CloseDb(i))
+            }
+            v.on_click(.Go(i))
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { button,.. } => {
+                        if button is .Right { return .Send(.Menu(DB,i,ev.rect.x+ev.x,ev.rect.y+ev.y)) }
+                        if button is .Middle { return .Send(.CloseDb(i)) }
+                        .Pass
+                    }
+                    _ => .Pass
+                }
+            }
+        }
+        if hidden { menu_button(light,mut v,"rest","","more",OPEN_DBS) }
+        button(light,mut v,"add","","plus",.NewLink,2)
+        v.row("grip",ui.Box { w:.Fill,h:.Fill }) { mut v => v.space() }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button,clicks } => if button is .Left { .Send(.Grip(clicks)) } else { .Pass }
+                .Move => if a.grip { .Send(.Grip(GRIP_MOVE)) } else { .Pass }
+                .Up { .. } | .Cancel => .Send(.Grip(0))
+                _ => .Pass
+            }
+        }
+        let box=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:7.0 })
+        v.row("jump",ui.Box { w:.Fixed(116.0),h:.Fixed(30.0),align:.Center,gap:8.0,style:box,pad:ui.Insets.xy(9.0,0.0) }) { mut v =>
+            icon(light,mut v,"icon","search",MUTED)
+            v.text_box("words","Search",.Fill,.Fixed(17.0),font(light,mut v,MUTED))
+            v.text("hint",if std.os.target() is .MacOs { "⌘K" } else { "Ctrl K" },small)
+        }
+        v.on_click(.Jump(true))
+        button(light,mut v,"theme","",if light { "moon" } else { "sun" },.Theme,2)
+    }
+}
+
+// ---- The slim bar along the bottom
+fn small_button(light:bool,mut v:ui.View<Msg>,key:str,label:str,move msg:Msg,main:bool = false) {
+    let st=v.style(ui.Style { bg:.Some(if main { color(light,BRAND) } else { ui.Color.clear() }),hover_bg:.Some(color(light,if main { BRAND_HOVER } else { HOVER })),radius:5.0 })
+    let words=font(light,mut v,if main { WHITE } else { INK },ui.FACE_MEDIUM,12.0)
+    let w=16.0+v.measure_text(label,ui.Font.sized(12.0,ui.FACE_MEDIUM))
+    v.row(key,ui.Box { w:.Fixed(w),h:.Fixed(20.0),align:.Center,justify:.Center,style:st }) { mut v => v.text("label",label,words) }
+    v.on_click(move msg)
+}
+fn status_bar(a:App,mut v:ui.View<Msg>,w:f32) {
+    let light=a.light
+    let dim=font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)
+    let ink=font(light,mut v,INK,ui.FACE_MEDIUM,12.0)
+    rule(light,mut v,"status-line")
+    v.row("status",ui.Box { h:.Fixed(STATUS-1.0),align:.Center,gap:8.0,style:fill(light,mut v,BAR),pad:ui.Insets { left:14.0,right:8.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+        if !a.home && a.at<a.dbs.len() {
+            let s=a.dbs[a.at]
+            let dot=color(light,if s.status==1 { OK } else if s.status==2 { BRAND } else { MUTED })
+            v.rect("dot",ui.Box { w:.Fixed(7.0),h:.Fixed(7.0),style:v.style(ui.Style { bg:.Some(dot),radius:4.0 }) })
+            v.text("state",if s.status==1 { "Connected to ${shorten(s.link.name,40)}" } else if s.status==2 { "Not connected" } else { "Connecting to ${shorten(s.link.name,40)}…" },dim)
+        } else { v.text("state",if a.dbs.is_empty() { "No databases open" } else if a.dbs.len()==1 { "1 database open" } else { "${a.dbs.len()} databases open" },dim) }
+        v.space()
+        let u=a.update
+        if u.state==1 && u.asked { v.text("news","Checking for updates…",dim) }
+        if u.state==2 {
+            v.text("news","BloodQuery ${u.version} is available",ink)
+            small_button(light,mut v,"install",if std.os.target() is .MacOs { "Install" } else { "Download" },.InstallUpdate,true)
+            small_button(light,mut v,"notes","What’s new",.ReleasePage)
+            small_button(light,mut v,"later","Skip",.LaterUpdate)
+        }
+        if u.state==3 { v.text("news","Downloading and checking BloodQuery ${u.version}…",ink) }
+        if u.state==4 {
+            v.text("news","BloodQuery ${u.version} is installed",ink)
+            small_button(light,mut v,"restart","Restart",.Restart,true)
+        }
+        if u.state==5 {
+            v.text("news",shorten(u.note,(w/9.0).to_u64()),ink)
+            if !u.url.is_empty() { small_button(light,mut v,"page","Release page",.ReleasePage) }
+            else { small_button(light,mut v,"again","Try again",.CheckUpdates(true)) }
+            small_button(light,mut v,"later","Dismiss",.LaterUpdate)
+        }
+        if u.state==6 { v.text("news","You have the latest version",dim) }
+        let st=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:5.0 })
+        v.row("version",ui.Box { w:.Fixed(18.0+v.measure_text(VERSION,ui.Font.sized(12.0,ui.FACE_REGULAR))),h:.Fixed(20.0),align:.Center,justify:.Center,style:st }) { mut v => v.text("n",VERSION,dim) }
+        v.on_drag { ev => if ev.kind is .Start { .Some(.Menu(UPDATES,0,ev.rect.x,ev.rect.y-104.0)) } else { .None } }
+    }
+}
+
+// ---- One database
+fn database_page(a:App,s:State,mut v:ui.View<Msg>,w:f32) {
+    let light=s.light
+    if s.status!=1 { v.col("work",ui.Box { h:.Fill }) { mut v => waiting(a,s,mut v) }; return }
+    let (left,right)=sides(a,s,w)
+    let width=w-left-right
+    if a.side { sidebar(s,mut v) } else { rail(s,mut v) }
+    rule(light,mut v,"left",true)
+    v.col("work",ui.Box { w:.Fixed(width),h:.Fill,style:v.style(ui.Style { clip_children:true }) }) { mut v =>
+        item_tabs(s,mut v,width,!a.info && has_rows(s))
+        work_page(s,mut v,width)
+    }
+    if right>0.0 { rule(light,mut v,"right",true); inspector(s,mut v) }
+}
+fn waiting(a:App,s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let title=v.style(ui.Style { font:ui.Font.aligned(18.0,ui.FACE_SEMIBOLD,.Center),color:.Some(color(light,INK)) })
+    let dim=v.style(ui.Style { font:ui.Font.aligned(13.0,ui.FACE_REGULAR,.Center),color:.Some(color(light,MUTED)) })
+    v.col("middle",ui.Box { h:.Fill,align:.Center,justify:.Center,gap:12.0 }) { mut v =>
+        logo(a,mut v,"logo",s.link.engine,56.0)
+        v.text("title",if s.status==0 { "Connecting to ${s.link.name}…" } else { "Could not connect to ${s.link.name}" },title)
+        if s.status==0 {
+            v.text("place",place_of(s.link),dim)
+            button(light,mut v,"stop","Cancel","",.CloseDb(a.at))
+        } else {
+            v.text("why",wrap(shorten(s.error,700),84),dim)
+            v.row("next",ui.Box { w:.Hug,gap:8.0 }) { mut v =>
+                button(light,mut v,"close","Close","",.CloseDb(a.at))
+                if link_index(a,s.link.id) is .Some(i) { if s.link.engine!=1 { button(light,mut v,"edit","Edit connection","",.EditLink(i)) } }
+                button(light,mut v,"again","Try again","",.Reconnect,1)
+            }
+        }
+    }
+}
+fn item_tabs(s:State,mut v:ui.View<Msg>,full:f32,no_info:bool) {
+    let width=full-(if no_info { 38.0 } else { 0.0 })
+    let light=s.light
+    let bar=fill(light,mut v,PAPER)
+    let live=v.style(ui.Style { bg:.Some(color(light,HOVER)),radius:7.0,clip_children:true })
+    let quiet=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:7.0,clip_children:true })
+    let strong=font(light,mut v,INK,ui.FACE_MEDIUM)
+    let soft=font(light,mut v,MUTED)
+    let hot=v.style(ui.Style { radius:5.0,hover_bg:.Some(color(light,LINE)) })
+    let n=s.tabs.len()
+    // The plus always has its place after the last tab. It says what it does while there is room.
+    let named=width>220.0*(n+1).to_f32()
+    let rest:f32=if named { 124.0 } else { 44.0 }
+    let each=std.num.max<f32>((width-rest)/std.num.max(n,1).to_f32(),84.0)
+    let fits=std.num.max(((width-rest)/each).to_u64(),1)
+    let first=if s.tab>=fits { s.tab+1-fits } else { 0 }
+    v.row("items",ui.Box { h:.Fixed(TABS-1.0),style:bar,align:.Center,gap:2.0,pad:ui.Insets { left:8.0,right:0.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+        for i in first..std.num.min(n,first+fits) {
+            let on=i==s.tab
+            let name=tab_name(s,i)
+            let x=std.num.min<f32>(each,74.0+std.num.min<f32>(v.measure_text(name,ui.Font.sized(13.0,ui.FACE_SEMIBOLD)),190.0))
+            v.col_ix(i,ui.Box { w:.Fixed(x),h:.Fixed(28.0),style:if on { live } else { quiet } }) { mut v =>
+                v.row("tab",ui.Box { h:.Fill,align:.Center,gap:7.0,pad:ui.Insets { left:10.0,right:6.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+                    icon(light,mut v,"icon",if tab_typed(s,i) { "query" } else { "table" },if on { INK } else { MUTED },15.0)
+                    v.text_box("name",name,.Fill,.Fixed(17.0),if on { strong } else { soft })
+                    let over=v.hover_within(v.scope_id())
+                    v.row("close",ui.Box { w:.Fixed(18.0),h:.Fixed(18.0),align:.Center,justify:.Center,style:hot }) { mut v =>
+                        if over || on { icon(light,mut v,"x","close",MUTED,12.0) }
+                    }
+                    v.on_click(.CloseTab(i))
+                }
+            }
+            v.on_click(.OpenTab(i))
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { button,.. } => if button is .Middle { .Send(.CloseTab(i)) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+        }
+        button(light,mut v,"add",if named { "New query" } else { "" },"plus",.NewQuery,2)
+        if no_info { v.space(); v.row("open-info",ui.Box { w:.Fixed(38.0),h:.Fill,align:.Center,justify:.Center }) { mut v => panel_button(light,mut v,"show","panel-right",.Inspector) } }
+    }
+    rule(light,mut v,"items-line")
+}
+
+fn side_row(light:bool,mut v:ui.View<Msg>,k:str,mark:str,label:str,note:str,on:bool,move msg:Msg) {
+    let st=v.style(ui.Style { radius:6.0,clip_children:true,bg:.Some(if on { color(light,PICK) } else { ui.Color.clear() }),hover_bg:.Some(color(light,PICK)) })
+    v.row(k,ui.Box { h:.Fixed(29.0),align:.Center,gap:8.0,style:st,pad:ui.Insets.xy(10.0,0.0) }) { mut v =>
+        icon(light,mut v,"mark",mark,if on { INK } else { MUTED })
+        v.text_box("name",label,.Fill,.Fixed(17.0),font(light,mut v,INK,if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+        if !note.is_empty() { v.text("note",note,font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)) }
+    }
+    v.on_click(move msg)
+}
+fn side_head(light:bool,mut v:ui.View<Msg>,k:str,label:str,note:str) {
+    v.row(k,ui.Box { h:.Fixed(34.0),align:.End,pad:ui.Insets { left:10.0,right:10.0,top:0.0,bottom:6.0,specified:true } }) { mut v =>
+        v.text_box("name",label,.Fill,.Fixed(16.0),font(light,mut v,MUTED,ui.FACE_MEDIUM,12.0))
+        v.text("n",note,font(light,mut v,MUTED,ui.FACE_REGULAR,12.0))
+    }
+}
+const SHOWN: u64 = 300
+fn table_rows(s:State,mut v:ui.View<Msg>,k:str,label:str,pick:u64) {
+    let n:u64=0
+    let list:Vec<u64>=[]
+    for i in 0..s.tables.len() {
+        let pinned=s.link.pins.contains(s.tables[i])
+        let view=s.views.get_cloned(i) ?? false
+        if pick==0 && !pinned || pick==1 && view || pick==2 && !view { continue }
+        if !matches(s.tables[i],s.search) { continue }
+        n+=1
+        if list.len()<SHOWN { list.push(i) }
+    }
+    if n==0 { return }
+    side_head(s.light,mut v,"$k-head",label,if pick==0 { "" } else { thousands(n) })
+    for i in list {
+        let view=s.views.get_cloned(i) ?? false
+        side_row(s.light,mut v,"$k$i",if pick==0 { "pin" } else if view { "view" } else { "table" },s.tables[i],size_of(s,i),!typed(s) && s.tables[i]==s.table,.Table(i))
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button,clicks } => {
+                    if button is .Right { return .Send(.Menu(ITEM,i,ev.rect.x+ev.x,ev.rect.y+ev.y)) }
+                    if button is .Middle || (button is .Left && ev.mods.cmd) { return .Send(.TableTab(i)) }
+                    let _=clicks
+                    .Pass
+                }
+                _ => .Pass
+            }
+        }
+    }
+    if n>SHOWN { v.text("$k-more","   ${thousands(n-SHOWN)} more. Type to find one.",font(s.light,mut v,MUTED,ui.FACE_REGULAR,12.0)) }
+}
+// The sidebar folded down to icons. Each still leads somewhere: a list opens beside it.
+fn rail_button(light:bool,mut v:ui.View<Msg>,k:str,mark:str,label:str,on:bool) {
+    let st=v.style(ui.Style { radius:8.0,clip_children:true,bg:.Some(if on { color(light,PICK) } else { ui.Color.clear() }),hover_bg:.Some(color(light,PICK)) })
+    let words=v.style(ui.Style { font:ui.Font.aligned(10.5,if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM },.Center),color:.Some(color(light,if on { INK } else { MUTED })) })
+    v.col(k,ui.Box { w:.Fixed(RAIL-8.0),h:.Fixed(46.0),align:.Center,justify:.Center,gap:3.0,style:st }) { mut v =>
+        icon(light,mut v,"mark",mark,if on { INK } else { MUTED },18.0)
+        v.text_box("label",label,.Fixed(RAIL-10.0),.Fixed(13.0),words)
+    }
+}
+fn rail_box() -> ui.Box { ui.Box { w:.Fixed(RAIL),h:.Fill,gap:4.0,align:.Center,pad:ui.Insets { left:4.0,right:4.0,top:12.0,bottom:0.0,specified:true } } }
+fn rail(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    v.col("rail",ui.Box { style:fill(light,mut v,PANEL),..rail_box() }) { mut v =>
+        panel_button(light,mut v,"show","panel-left",.Sidebar)
+        for i in [0u64,2] {
+            rail_button(light,mut v,"r$i",if i==0 { "table" } else { "history" },if i==0 { "Tables" } else { "History" },i==0)
+            v.on_drag { ev => if ev.kind is .Start { .Some(.Menu(RAIL_LIST,i,ev.rect.x+ev.rect.w+8.0,ev.rect.y)) } else { .None } }
+        }
+        for i in 0..std.num.min(s.link.pins.len(),6) {
+            for t in 0..s.tables.len() {
+                if s.tables[t]!=s.link.pins[i] { continue }
+                rail_button(light,mut v,"p$i","pin",shorten(s.tables[t],9),!typed(s) && s.table==s.tables[t])
+                v.on_click(.Table(t))
+            }
+        }
+    }
+}
+fn sidebar(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let panel=fill(light,mut v,PANEL)
+    let dim=font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)
+    v.col("side",ui.Box { w:.Fixed(LEFT),h:.Fill,style:panel,gap:10.0,pad:ui.Insets { left:10.0,right:10.0,top:12.0,bottom:0.0,specified:true } }) { mut v =>
+        v.row("head",ui.Box { h:.Fixed(36.0),align:.Center,gap:8.0,pad:ui.Insets { left:10.0,right:0.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+            v.col("names",ui.Box { gap:1.0 }) { mut v =>
+                v.text_box("name",s.link.name,.Fill,.Fixed(20.0),font(light,mut v,INK,ui.FACE_SEMIBOLD,16.0))
+                v.text_box("engine",if s.pg && s.database!=s.link.name && !s.database.is_empty() { "${engine_name(s.link.engine)}, ${s.database}" } else { engine_name(s.link.engine) },.Fill,.Fixed(15.0),dim)
+            }
+            if s.pg || s.mysql { menu_button(light,mut v,"schema",shorten(if s.mysql { if s.database.is_empty() { "Database" } else { s.database.clone() } } else { s.schema.clone() },11),"",SCHEMA,0,true) }
+            panel_button(light,mut v,"hide","panel-left",.Sidebar)
+        }
+        v.row("panes",ui.Box { w:.Fill,..segments(light,mut v) }) { mut v =>
+            segment(light,mut v,"tables","Tables",s.pane==0,.Fill,.Pane(0))
+            segment(light,mut v,"history","History",s.pane==2,.Fill,.Pane(2))
+        }
+        // A short list needs no search.
+        if !s.search.is_empty() || (if s.pane==0 { s.tables.len() } else { s.link.history.len() })>10 { search_box(light,mut v,"find",if s.pane==0 { "Find a table" } else { "Find in history" },s.search,.Fill) { move x => .Search(move x) } }
+        v.scroll("list",ui.Box { h:.Fill }) { mut v =>
+            if s.pane==0 {
+                table_rows(s,mut v,"p","Pinned",0)
+                table_rows(s,mut v,"t",if s.engine==24 { "Collections" } else if s.engine==25 { "Keys" } else if s.engine==26 { "Indexes" } else { "Tables" },1)
+                table_rows(s,mut v,"w","Views",2)
+                if s.tables.is_empty() {
+                    v.text("none","   No tables yet.",dim)
+                    if s.engine<13 { v.spacer("air",.Fill,.Fixed(8.0)); v.row("make",ui.Box { pad:ui.Insets.xy(10.0,0.0) }) { mut v => button(light,mut v,"new","New table","plus",.NewTable) } }
+                } else if !s.search.is_empty() {
+                    let any=false
+                    for t in s.tables { if matches(t,s.search) { any=true; break } }
+                    if !any { v.text("no","   Nothing matches “${shorten(s.search,18)}”.",dim) }
+                }
+                if !s.link.saved.is_empty() && s.search.is_empty() { side_head(light,mut v,"saved-head","Saved queries","${s.link.saved.len()}"); saved_rows(s,mut v) }
+            } else { past_rows(s,mut v) }
+            v.spacer("end",.Fill,.Fixed(12.0))
+        }
+    }
+}
+fn saved_rows(s:State,mut v:ui.View<Msg>) {
+    for i in 0..s.link.saved.len() {
+        let q=s.link.saved[i]
+        if !matches(q.name,s.search) && !matches(q.sql,s.search) { continue }
+        side_row(s.light,mut v,"q$i","saved",q.name,"",typed(s) && s.title==q.name,.Reuse(i))
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button,.. } => if button is .Right { .Send(.Menu(SAVED,i,ev.rect.x+ev.x,ev.rect.y+ev.y)) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}
+fn past_rows(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let dim=font(light,mut v,MUTED,ui.FACE_REGULAR,11.0)
+    let code=font(light,mut v,INK)
+    let bad=font(light,mut v,TINT_INK,ui.FACE_REGULAR,11.0)
+    let st=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:7.0,clip_children:true })
+    let n=s.link.history.len()
+    if n==0 { v.text("none","   Queries you run appear here.",dim); return }
+    let shown:Vec<str>=[]
+    for k in 0..n {
+        let i=n-1-k
+        let p=s.link.history[i]
+        if !matches(p.sql,s.search) { continue }
+        // The same query run again is one entry, at its latest time.
+        let line=shorten(p.sql.trim().replace("\n"," "),120)
+        let same=std.text.ascii_lower_str(line)
+        if shown.contains(same) { continue }
+        shown.push(move same)
+        v.col("h$i",ui.Box { h:.Fixed(48.0),justify:.Center,gap:2.0,style:st,pad:ui.Insets.xy(10.0,0.0) }) { mut v =>
+            v.text_box("sql",line,.Fill,.Fixed(17.0),code)
+            if p.ok { v.text_box("when",ago(p.at,s.now),.Fill,.Fixed(15.0),dim) } else { v.text_box("when","Failed, ${std.text.ascii_lower_str(ago(p.at,s.now))}",.Fill,.Fixed(15.0),bad) }
+        }
+        v.on_click(.Recall(i))
+    }
+    v.row("clear",ui.Box { pad:ui.Insets { left:0.0,right:0.0,top:8.0,bottom:0.0,specified:true } }) { mut v => button(light,mut v,"all","Clear history","",.ClearHistory,2) }
+}
+
+// ---- Popup menus
+struct Choice { label: str, msg: Msg, mark: str = "", hint: str = "", gap: bool = false, on: bool = false }
+fn choices(a:App) -> Vec<Choice> {
+    let out:Vec<Choice>=[]
+    let k=a.menu.kind
+    let n=a.menu.arg
+    if k==LINK && n<a.links.len() {
+        out.push(Choice { label:if open_index(a,a.links[n].id) is .Some(_) { "Go to database" } else { "Open" },msg:.OpenLink(n) })
+        if a.links[n].engine!=1 {
+            out.push(Choice { label:"Edit",msg:.EditLink(n) })
+            out.push(Choice { label:"Duplicate",msg:.CopyLink(n) })
+            out.push(Choice { label:"Remove…",msg:.RemoveLink(n),gap:true })
+        }
+        return move out
+    }
+    if k==OPEN_DBS { for i in 0..a.dbs.len() { out.push(Choice { label:a.dbs[i].link.name.clone(),msg:.Go(i),mark:if i==a.at && !a.home { "check" } else { "" } }) }; return move out }
+    if k==DB {
+        if n<a.dbs.len() { if link_index(a,a.dbs[n].link.id) is .Some(i) { if a.links[i].engine!=1 { out.push(Choice { label:"Edit connection",msg:.EditLink(i) }) } } }
+        out.push(Choice { label:"Close database",msg:.CloseDb(n) })
+        return move out
+    }
+    if k==UPDATES {
+        out.push(Choice { label:"Check for updates now",msg:.CheckUpdates(true) })
+        out.push(Choice { label:"Check automatically",msg:.AutoUpdates,mark:if a.updates { "check" } else { "" } })
+        out.push(Choice { label:"Release notes",msg:.ReleasePage,gap:true })
+        return move out
+    }
+    if a.home || a.at>=a.dbs.len() { return move out }
+    let s=a.dbs[a.at]
+    let mac=std.os.target() is .MacOs
+    if k==RAIL_LIST {
+        if n==0 {
+            for i in 0..std.num.min(s.tables.len(),SHOWN) {
+                out.push(Choice { label:s.tables[i].clone(),msg:.Table(i),mark:if s.views.get_cloned(i) ?? false { "view" } else { "table" },hint:size_of(s,i),on:!typed(s) && s.table==s.tables[i] })
+            }
+            if s.tables.len()>SHOWN { out.push(Choice { label:"Find another table…",msg:.Jump(true),mark:"search",gap:true }) }
+            if s.tables.is_empty() { out.push(Choice { label:"No tables yet",msg:.CloseMenu }) }
+            for i in 0..s.link.saved.len() { out.push(Choice { label:s.link.saved[i].name.clone(),msg:.Reuse(i),mark:"saved",gap:i==0,on:typed(s) && s.title==s.link.saved[i].name }) }
+        } else {
+            let m=s.link.history.len()
+            for j in 0..std.num.min(m,30) { out.push(Choice { label:shorten(s.link.history[m-1-j].sql.trim().replace("\n"," "),60),msg:.Recall(m-1-j),mark:"clock" }) }
+            if m==0 { out.push(Choice { label:"Queries you run appear here",msg:.CloseMenu }) }
+        }
+        return move out
+    }
+    if k==CELL {
+        out.push(Choice { label:"Copy cell",msg:.Copy(0),hint:if mac { "⌘C" } else { "Ctrl C" } })
+        out.push(Choice { label:"Copy row",msg:.Copy(1) })
+        out.push(Choice { label:"Copy all with headers",msg:.Copy(2) })
+        if s.mode==0 && s.engine<13 {
+            out.push(Choice { label:"Show only this value",msg:.Only(true),mark:"filter",gap:true })
+            out.push(Choice { label:"Hide this value",msg:.Only(false) })
+        }
+        if s.mode==0 && s.engine<23 {
+            out.push(Choice { label:"Sort by ${shorten(s.grid.names.get_cloned(s.col) ?? "column",20)}",msg:.Sort(s.col+1) })
+        }
+        let keys=primary(s)
+        if !keys.is_empty() && !keys.contains(s.grid.names.get_cloned(s.col) ?? "") {
+            out.push(Choice { label:"Edit cell",msg:.StartCell(s.selected,s.col,entry_id()),hint:"↵",gap:true })
+        }
+        if s.mode==3 && !s.grid.names.is_empty() { out.push(Choice { label:"Export…",msg:.Export,gap:true }) }
+    }
+    if k==EDITOR {
+        out.push(Choice { label:"Cut",msg:.Editor(.Key(key(120),cmd()),20,0) })
+        out.push(Choice { label:"Copy",msg:.Editor(.Key(key(99),cmd()),20,0) })
+        out.push(Choice { label:"Paste",msg:.Paste })
+        out.push(Choice { label:"Select all",msg:.Editor(.Key(key(97),cmd()),20,0) })
+        out.push(Choice { label:"Comment lines",msg:.Editor(.Key(key(47),cmd()),20,0),gap:true })
+        out.push(Choice { label:"Run",msg:.Run,mark:"play",hint:run_hint() })
+        if s.engine<13 || s.engine==16 { out.push(Choice { label:"Explain how it runs",msg:.Explain }) }
+    }
+    if k==ROWS {
+        if s.mode==0 && s.engine<13 {
+            out.push(Choice { label:if s.filtering { "Edit filters" } else { "Filter rows" },msg:if s.filtering { .Fold } else { .Filters },mark:"filter",hint:if mac { "⌘F" } else { "Ctrl F" } })
+            if s.filtering { out.push(Choice { label:"Clear filters",msg:.ClearFilters,mark:"close" }) }
+            out.push(Choice { label:"New row",msg:.NewRow,mark:"plus" })
+        }
+        out.push(Choice { label:"Choose columns",msg:.Menu(COLUMNS,0,a.menu.x,a.menu.y),mark:"columns" })
+        out.push(Choice { label:if a.info { "Hide row details" } else { "Show row details" },msg:.Inspector,mark:"panel-right",hint:if mac { "⌘I" } else { "Ctrl I" } })
+        out.push(Choice { label:"Copy all with headers",msg:.Copy(2),gap:true })
+        out.push(Choice { label:"Export…",msg:.Export,mark:"export",hint:if mac { "⌘E" } else { "Ctrl E" } })
+    }
+    if k==COLUMNS {
+        for j in 0..s.grid.names.len() { out.push(Choice { label:s.grid.names[j].clone(),msg:.HideCol(j),mark:if width_at(s,j)>0.0 { "check" } else { "" } }) }
+        out.push(Choice { label:"Show all and reset widths",msg:.ShowCols,gap:true })
+    }
+    if k==RULE_FIELD && n<s.rules.len() {
+        out.push(Choice { label:"Any column",msg:.RuleSet(n,false,0),mark:if s.rules[n].field==0 { "check" } else { "" } })
+        for j in 0..s.grid.names.len() { out.push(Choice { label:s.grid.names[j].clone(),msg:.RuleSet(n,false,j+1),mark:if s.rules[n].field==j+1 { "check" } else { "" } }) }
+    }
+    if k==RULE_OP && n<s.rules.len() {
+        for j in 0..12 { out.push(Choice { label:OPERATORS[j].clone(),msg:.RuleSet(n,true,j),mark:if s.rules[n].op==j { "check" } else { "" } }) }
+    }
+    if k==CHART_KIND {
+        out.push(Choice { label:"Bars",msg:.ChartKind(0),mark:if s.chart.kind==0 { "check" } else { "" } })
+        out.push(Choice { label:"Line",msg:.ChartKind(1),mark:if s.chart.kind==1 { "check" } else { "" } })
+    }
+    if k==CHART_X || k==CHART_Y {
+        for j in 0..s.grid.names.len() {
+            let numbers=s.grid.numeric.get_cloned(j) ?? false
+            if k==CHART_Y && !numbers { continue }
+            let on=if k==CHART_X { s.chart.x==j } else { s.chart.y==j }
+            out.push(Choice { label:s.grid.names[j].clone(),msg:if k==CHART_X { .ChartX(j) } else { .ChartY(j) },mark:if on { "check" } else { "" } })
+        }
+    }
+    if k==SCHEMA {
+        for i in 0..s.schemas.len() { out.push(Choice { label:s.schemas[i].clone(),msg:.Schema(i),mark:if s.schemas[i]==s.schema { "check" } else { "" } }) }
+        for i in 0..s.databases.len() { out.push(Choice { label:if s.pg { "Database ${s.databases[i]}" } else { s.databases[i].clone() },msg:.Switch(i),mark:if s.databases[i]==s.database { "check" } else { "" },gap:i==0 && !s.schemas.is_empty() }) }
+        if out.is_empty() { out.push(Choice { label:if s.pending==4 { "Loading…" } else { "Nothing to choose from" },msg:.Nothing }) }
+    }
+    if k==ITEM && n<s.tables.len() {
+        out.push(Choice { label:"Open in new tab",msg:.TableTab(n) })
+        out.push(Choice { label:if s.link.pins.contains(s.tables[n]) { "Unpin" } else { "Pin to top" },msg:.Pin(n),mark:"pin" })
+        out.push(Choice { label:"Refresh list",msg:.Refresh,gap:true })
+        if s.engine<13 { out.push(Choice { label:"New table",msg:.NewTable }) }
+    }
+    if k==SAVED && n<s.link.saved.len() {
+        out.push(Choice { label:"Open",msg:.Reuse(n) })
+        out.push(Choice { label:"Delete",msg:.Forget(n),gap:true })
+    }
+    move out
+}
+fn popup(a:App,mut v:ui.View<Msg>,w:f32,h:f32) {
+    let light=a.light
+    let shade=v.style(ui.Style { overlay:true,blocks_input:true })
+    let card=v.style(ui.Style { bg:.Some(color(light,PAPER)),radius:10.0,border_w:1.0,border:.Some(color(light,LINE)),shadow_blur:28.0,shadow_dy:10.0,shadow_alpha:0.22,clip_children:true })
+    let words=font(light,mut v,INK)
+    let small=font(light,mut v,MUTED,ui.FACE_REGULAR,11.0)
+    let st=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:6.0,clip_children:true })
+    let live=v.style(ui.Style { bg:.Some(color(light,PICK)),radius:6.0,clip_children:true })
+    let naming=a.menu.kind==NAME
+    let list=if naming { [] } else { choices(a) }
+    if list.is_empty() && !naming { return }
+    let wide:f32=if naming { 300.0 } else { 190.0 }
+    let tall:f32=10.0
+    for c in list {
+        let x=58.0+v.measure_text(c.label,ui.Font.sized(13.0,ui.FACE_REGULAR))+(if c.hint.is_empty() { 0.0 } else { 16.0+v.measure_text(c.hint,ui.Font.sized(11.0,ui.FACE_REGULAR)) })
+        if x>wide { wide=x }
+        tall+=28.0+(if c.gap { 9.0 } else { 0.0 })
+    }
+    if naming { tall=94.0 }
+    wide=std.num.min<f32>(wide,360.0)
+    let high=std.num.min<f32>(tall,std.num.min<f32>(if a.menu.kind==RAIL_LIST { h-120.0 } else { 420.0 },h-24.0))
+    let x=std.num.max<f32>(8.0,std.num.min<f32>(if a.menu.x<0.0 { (w-wide)/2.0 } else { a.menu.x },w-wide-8.0))
+    let y=std.num.max<f32>(8.0,std.num.min<f32>(if a.menu.x<0.0 { 120.0 } else { a.menu.y },h-high-8.0))
+    v.col("menu",ui.Box { h:.Fill,style:shade }) { mut v =>
+        v.key(.Escape,ui.Mods {},.CloseMenu)
+        if naming { v.key(.Enter,ui.Mods {},.Save("")) }
+        v.col("down",ui.Box { h:.Fill,pad:ui.Insets { left:x,right:0.0,top:y,bottom:0.0,specified:true } }) { mut v =>
+            v.row("across",ui.Box { h:.Fixed(high) }) { mut v =>
+                v.col("card",ui.Box { w:.Fixed(wide),h:.Fixed(high),style:card,pad:ui.Insets.all(5.0) }) { mut v =>
+                    if naming {
+                        v.field("name","Name this query",a.menu.text,field_style(light,mut v,34.0,ui.FACE_REGULAR,a.menu.text.is_empty())) { move x => .NameQuery(move x) }
+                        v.row("buttons",ui.Box { h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(4.0,0.0) }) { mut v =>
+                            v.space()
+                            button(light,mut v,"no","Cancel","",.CloseMenu)
+                            button(light,mut v,"yes","Save query","",.Save(""),1,"↵")
+                        }
+                    } else {
+                        v.scroll("list",ui.Box { h:.Fill }) { mut v =>
+                            for i in 0..list.len() {
+                                let c=list[i]
+                                if c.gap { v.col("g$i",ui.Box { h:.Fixed(9.0),justify:.Center }) { mut v => rule(light,mut v,"line") } }
+                                v.row("c$i",ui.Box { h:.Fixed(28.0),align:.Center,gap:7.0,style:if c.on { live } else { st },pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+                                    v.row("mark",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0) }) { mut v => if !c.mark.is_empty() { icon(light,mut v,"icon",c.mark,INK,15.0,true) } }
+                                    v.text_box("label",c.label,.Fill,.Fixed(17.0),words)
+                                    if !c.hint.is_empty() { v.text("hint",c.hint,small) }
+                                }
+                                v.on_click(c.msg.clone())
+                            }
+                        }
+                    }
+                }
+                v.on_input { move ev => match ev.kind { .Down { .. } => .Take, _ => .Pass } }
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind { .Down { .. } => .Send(.CloseMenu), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+// ---- Jump to anything
+fn jumper(a:App,mut v:ui.View<Msg>,w:f32,h:f32) {
+    let light=a.light
+    let shade=v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(ui.Color.from_rgb(0x14090c,0.34)) })
+    let card=v.style(ui.Style { bg:.Some(color(light,PAPER)),radius:14.0,border_w:1.0,border:.Some(color(light,LINE)),shadow_blur:28.0,shadow_dy:10.0,shadow_alpha:0.22,clip_children:true })
+    let strong=font(light,mut v,INK,ui.FACE_SEMIBOLD)
+    let words=font(light,mut v,INK)
+    let hit=font(light,mut v,TINT_INK,ui.FACE_SEMIBOLD)
+    let dim=font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)
+    let on=v.style(ui.Style { bg:.Some(color(light,PICK)),radius:8.0,clip_children:true })
+    let off=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:8.0,clip_children:true })
+    let list=places(a)
+    let q=std.text.ascii_lower_str(a.jump.text.trim())
+    let room=std.num.min<f32>(h-240.0,420.0)
+    let used:f32=0.0
+    let at_y:f32=0.0
+    // Headings appear where the database changes.
+    let heads:Vec<bool>=[]
+    for i in 0..list.len() {
+        let p=list[i]
+        let same=i>0 && list[i-1].kind/2==p.kind/2 && (p.kind>1 || list[i-1].db==p.db)
+        heads.push(!same)
+        if !same { used+=34.0 }
+        if i==a.jump.at { at_y=used }
+        used+=36.0
+    }
+    let skip=bound(at_y+36.0-room,used-room)
+    v.col("jump",ui.Box { h:.Fill,align:.Center,style:shade,pad:ui.Insets { left:0.0,right:0.0,top:std.num.min<f32>(110.0,h*0.12),bottom:0.0,specified:true } }) { mut v =>
+        let none=ui.Mods {}
+        everywhere(mut v)
+        v.key(.Escape,none,.Jump(false)); v.key(key(107),cmd(),.Jump(false))
+        v.key(.Up,none,.JumpMove(false)); v.key(.Down,none,.JumpMove(true))
+        v.key(.Enter,none,.JumpEnter); v.key(.Enter,cmd(),.JumpFresh)
+        v.col("card",ui.Box { w:.Fixed(std.num.min<f32>(640.0,w-60.0)),h:.Hug,style:card }) { mut v =>
+            v.row("ask",ui.Box { h:.Fixed(58.0),align:.Center,gap:12.0,pad:ui.Insets.xy(20.0,0.0) }) { mut v =>
+                icon(light,mut v,"icon","search",MUTED,19.0,true)
+                v.field("field","Find a table, query or database",a.jump.text,bare_field(light,mut v,34.0,18.0,a.jump.text.is_empty())) { move x => .JumpText(move x) }
+                v.text("esc","Esc to close",dim)
+            }
+            rule(light,mut v,"line")
+            v.stack("window",ui.Box { h:.Fixed(std.num.max<f32>(std.num.min<f32>(used+12.0,room),52.0)),style:v.style(ui.Style { clip_children:true }) }) { mut v =>
+                if list.is_empty() { v.col("none",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v => v.text("text","Nothing matches “${shorten(a.jump.text,40)}”.",dim) } }
+                v.col("list",ui.Box { pad:ui.Insets.xy(8.0,6.0) }) { mut v =>
+                    let y:f32=0.0
+                    for i in 0..list.len() {
+                        let p=list[i]
+                        let size:f32=36.0+(if heads[i] { 34.0 } else { 0.0 })
+                        y+=size
+                        if y<=skip || y-size>skip+room { continue }
+                        if heads[i] {
+                            v.row("h$i",ui.Box { h:.Fixed(34.0),align:.Center,gap:9.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+                                if p.kind<2 {
+                                    let d=a.dbs[p.db]
+                                    logo(a,mut v,"logo",d.link.engine,20.0)
+                                    v.text("name",d.link.name,strong)
+                                    env_tag(light,mut v,d.link.env)
+                                } else { v.text("name",if p.kind==2 { "Open databases" } else { "Connections" },font(light,mut v,MUTED,ui.FACE_MEDIUM)) }
+                            }
+                        }
+                        v.row("r$i",ui.Box { h:.Fixed(36.0),align:.Center,gap:10.0,style:if i==a.jump.at { on } else { off },pad:ui.Insets { left:if p.kind<2 { 40.0 } else { 12.0 },right:12.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+                            if p.kind==0 { icon(light,mut v,"icon",if a.dbs[p.db].views.get_cloned(p.ix) ?? false { "view" } else { "table" },MUTED,16.0,true) }
+                            else if p.kind==1 { icon(light,mut v,"icon","query",MUTED,16.0,true) }
+                            else { logo(a,mut v,"logo",if p.kind==2 { a.dbs[p.ix].link.engine } else { a.links[p.ix].engine },20.0) }
+                            v.row("label",ui.Box { w:.Fill,align:.Center,gap:0.0 }) { mut v =>
+                                let lower=std.text.ascii_lower_str(p.label)
+                                let found=if q.is_empty() { Option<u64>.None } else { index_of(lower,q) }
+                                if found is .Some(k) {
+                                    if k>0 { v.text("a",p.label[0..k],words) }
+                                    v.text("b",p.label[k..k+q.len()],hit)
+                                    if k+q.len()<p.label.len() { v.text("c",p.label[k+q.len()..p.label.len()],words) }
+                                } else { v.text("a",p.label,words) }
+                            }
+                            v.text("note",p.note,dim)
+                        }
+                        v.on_click(.JumpGo(i))
+                    }
+                }
+            }
+            rule(light,mut v,"line2")
+            v.row("keys",ui.Box { h:.Fixed(38.0),align:.Center,gap:22.0,style:fill(light,mut v,PANEL),pad:ui.Insets.xy(20.0,0.0) }) { mut v =>
+                v.text("a","↵ Open",dim)
+                v.text("b","${save_hint()} Open in a new tab",dim)
+                v.text("c","${if std.os.target() is .MacOs { "⌘1 to ⌘9" } else { "Ctrl 1 to 9" }} Switch database",dim)
+            }
+        }
+        v.on_input { move ev => match ev.kind { .Down { .. } => .Take, .Wheel { dy,.. } => if dy>0.5 { .Send(.JumpMove(true)) } else if dy<-0.5 { .Send(.JumpMove(false)) } else { .Take }, _ => .Pass } }
+    }
+    v.on_input { move ev => match ev.kind { .Down { .. } => .Send(.Jump(false)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+// ---- Dialogs
+fn dialog(light:bool,mut v:ui.View<Msg>,k:str,width:f32,body:|mut ui.View<Msg>| -> ()) {
+    let shade=v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(ui.Color.from_rgb(0x14090c,0.42)) })
+    let card=v.style(ui.Style { bg:.Some(color(light,PAPER)),radius:14.0,border_w:1.0,border:.Some(color(light,LINE)),shadow_blur:28.0,shadow_dy:10.0,shadow_alpha:0.22,clip_children:true })
+    v.col(k,ui.Box { h:.Fill,align:.Center,justify:.Center,style:shade }) { mut v =>
+        v.col("card",ui.Box { w:.Fixed(width),h:.Hug,gap:14.0,style:card,pad:ui.Insets.all(22.0) }) { mut v => body(mut v) }
+    }
+    v.on_input { move ev => match ev.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+}
+fn ask_dialog(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let title=font(light,mut v,INK,ui.FACE_SEMIBOLD,17.0)
+    let dim=font(light,mut v,MUTED)
+    let code=v.style(ui.Style { bg:.Some(color(light,PANEL)),radius:8.0,border_w:1.0,border:.Some(color(light,LINE)),pad:ui.Insets.all(12.0),font:ui.Font.sized(12.5,MONO),color:.Some(color(light,INK)) })
+    dialog(light,mut v,"ask",600.0) { mut v =>
+        v.key(.Escape,ui.Mods {},.Answer(false)); v.key(.Enter,cmd(),.Answer(true))
+        v.row("top",ui.Box { align:.Center,gap:10.0 }) { mut v =>
+            v.text("title",if s.asking==2 { "Save this change?" } else { "Run this?" },title)
+            env_tag(light,mut v,s.link.env)
+        }
+        v.text("why",if s.asking==2 { "This changes data in ${s.link.name}." } else { "This is not clearly a plain read, so it may change ${s.link.name}." },dim)
+        // The statement that will run, whatever the editor says by now.
+        let seen=shorten(s.chosen,1400)
+        let more=count_chars(s.chosen)-count_chars(seen)
+        v.text("sql",wrap(seen,70),code)
+        if more>0 { v.text("more","${thousands(more)} more characters are not shown.",font(light,mut v,TINT_INK,ui.FACE_MEDIUM)) }
+        v.row("buttons",ui.Box { gap:8.0 }) { mut v =>
+            v.space()
+            button(light,mut v,"no","Cancel","",.Answer(false),0,"Esc")
+            button(light,mut v,"yes",if s.asking==2 { "Save change" } else { "Run" },"",.Answer(true),1,save_hint())
+        }
+    }
+}
+fn remove_dialog(a:App,i:u64,mut v:ui.View<Msg>) {
+    let light=a.light
+    let title=font(light,mut v,INK,ui.FACE_SEMIBOLD,17.0)
+    let dim=font(light,mut v,MUTED)
+    dialog(light,mut v,"remove",440.0) { mut v =>
+        v.key(.Escape,ui.Mods {},.RemoveSure(false))
+        v.text("title","Remove ${shorten(a.links[i].name,36)}?",title)
+        v.text("why","This deletes the saved connection, its password,\nsaved queries and history from this computer.\nThe database itself is not touched.",dim)
+        v.row("buttons",ui.Box { gap:8.0 }) { mut v =>
+            v.space()
+            button(light,mut v,"no","Cancel","",.RemoveSure(false),0,"Esc")
+            button(light,mut v,"yes","Remove","",.RemoveSure(true),1)
+        }
+    }
+}
+fn export_dialog(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let title=font(light,mut v,INK,ui.FACE_SEMIBOLD,17.0)
+    let label=font(light,mut v,INK,ui.FACE_MEDIUM)
+    let dim=font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)
+    let bad=font(light,mut v,TINT_INK)
+    let o=s.output
+    dialog(light,mut v,"export",500.0) { mut v =>
+        v.key(.Escape,ui.Mods {},.CancelExport); v.key(.Enter,ui.Mods {},.WriteExport)
+        v.text("title",if typed(s) { "Export result" } else { "Export ${shorten(s.table,36)}" },title)
+        if s.pending==7 {
+            v.text("progress",if s.cancel_export { "Stopping…" } else { "${thousands(o.written)} rows written…" },font(light,mut v,MUTED))
+            v.row("buttons",ui.Box {}) { mut v => v.space(); button(light,mut v,"stop","Stop","",.CancelExport) }
+            return
+        }
+        v.text("l1","Format",label)
+        v.row("format",ui.Box { w:.Fill,..segments(light,mut v) }) { mut v =>
+            segment(light,mut v,"csv","CSV",o.format==0,.Fill,.Format(0))
+            segment(light,mut v,"json","JSON",o.format==1,.Fill,.Format(1))
+            if can_stream(s) { segment(light,mut v,"sql","SQL inserts",o.format==2,.Fill,.Format(2)) }
+        }
+        v.text("l2","Rows",label)
+        v.row("scope",ui.Box { w:.Fill,..segments(light,mut v) }) { mut v =>
+            if !typed(s) { segment(light,mut v,"page","This page (${s.grid.rows.len()})",o.scope==0,.Fill,.Scope(0)) }
+            segment(light,mut v,"one","Selected row",o.scope==1,.Fill,.Scope(1))
+            if can_stream(s) || typed(s) {
+                segment(light,mut v,"all",if typed(s) { "All results (${thousands(s.grid.rows.len())})" } else if !s.applied.is_empty() { "All matching rows" } else { "Entire table" },o.scope==2,.Fill,.Scope(2))
+            }
+        }
+        if o.format==0 {
+            check(light,mut v,"header","Include column names","",o.headers,.Headers)
+            check(light,mut v,"safe","Escape formulas","Stops spreadsheets from running values that start with = or +",o.protect,.Protect)
+        }
+        v.text("l3","Save to",label)
+        v.row("file",ui.Box { gap:8.0,align:.Center }) { mut v =>
+            v.field("path","Full path to a new .${extension(o.format)} file",s.path,field_style(light,mut v,32.0,ui.FACE_REGULAR,s.path.is_empty())) { move x => .Path(move x) }
+            if !(std.os.target() is .Linux) { button(light,mut v,"choose","Choose…","folder",.Browse) }
+        }
+        if !s.error.is_empty() { v.text("error",wrap(s.error,64),bad) }
+        v.row("buttons",ui.Box { gap:8.0,align:.Center }) { mut v =>
+            v.text_box("note","Values are written as text.",.Fill,.Fixed(16.0),dim)
+            button(light,mut v,"cancel","Cancel","",.CancelExport,0,"Esc")
+            button(light,mut v,"write","Export","",.WriteExport,1,"↵")
+        }
+    }
+}
+fn check(light:bool,mut v:ui.View<Msg>,k:str,label:str,note:str,on:bool,move msg:Msg) {
+    let box=v.style(ui.Style { bg:.Some(color(light,if on { BRAND } else { PAPER })),radius:4.0,border_w:1.0,border:.Some(color(light,if on { BRAND } else { MUTED })) })
+    v.row(k,ui.Box { gap:10.0,h:.Hug }) { mut v =>
+        v.row("box",ui.Box { w:.Fixed(16.0),h:.Fixed(16.0),align:.Center,justify:.Center,style:box }) { mut v => if on { icon(light,mut v,"tick","check",WHITE,13.0,true) } }
+        v.col("words",ui.Box { gap:2.0 }) { mut v =>
+            v.text("label",label,font(light,mut v,INK,ui.FACE_MEDIUM))
+            if !note.is_empty() { v.text("note",note,font(light,mut v,MUTED,ui.FACE_REGULAR,12.0)) }
+        }
+    }
+    v.on_click(move msg)
+}
+fn toast(a:App,mut v:ui.View<Msg>,w:f32,h:f32) {
+    let light=a.light
+    let st=v.style(ui.Style { bg:.Some(color(light,INK)),radius:9.0,shadow_blur:28.0,shadow_dy:10.0,shadow_alpha:0.22,clip_children:true })
+    let words=font(light,mut v,PAPER,ui.FACE_MEDIUM)
+    let wide=std.num.min<f32>(w-60.0,36.0+v.measure_text(a.problem,ui.Font.sized(13.0,ui.FACE_MEDIUM)))
+    v.col("toast",ui.Box { h:.Fill,align:.Center,style:v.style(ui.Style { overlay:true }),pad:ui.Insets { left:0.0,right:0.0,top:h-96.0,bottom:0.0,specified:true } }) { mut v =>
+        v.row("box",ui.Box { w:.Fixed(wide),h:.Fixed(38.0),align:.Center,style:st,pad:ui.Insets.xy(16.0,0.0) }) { mut v => v.text_box("text",a.problem,.Fill,.Fixed(17.0),words) }
+    }
+}

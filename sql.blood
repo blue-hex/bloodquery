@@ -1,0 +1,517 @@
+namespace bloodquery
+
+const PLAIN: u64 = 0
+const KEYWORD: u64 = 1
+const FUNCTION: u64 = 2
+const STRING: u64 = 3
+const NUMBER: u64 = 4
+const COMMENT: u64 = 5
+const LINE_H: f32 = 24.0
+
+@derive(Copy)
+struct Token { kind: u64, start: u64, end: u64 }
+
+const KEYWORDS: str = " SELECT FROM WHERE AND OR NOT NULL IS IN LIKE ILIKE BETWEEN EXISTS AS ON USING JOIN LEFT RIGHT INNER OUTER FULL CROSS NATURAL GROUP BY ORDER HAVING LIMIT OFFSET FETCH FIRST NEXT ROWS ROW ONLY TOP DISTINCT ALL ANY UNION INTERSECT EXCEPT WITH RECURSIVE INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE VIEW INDEX UNIQUE PRIMARY KEY FOREIGN REFERENCES DEFAULT CHECK CONSTRAINT DROP ALTER ADD COLUMN RENAME TO TRUNCATE CASE WHEN THEN ELSE END CAST ASC DESC NULLS LAST EXPLAIN ANALYZE QUERY PLAN PRAGMA SHOW DESCRIBE BEGIN COMMIT ROLLBACK RETURNING TRUE FALSE INTERVAL OVER PARTITION WINDOW FILTER LATERAL MATERIALIZED TEMPORARY TEMP IF REPLACE CONFLICT DO NOTHING GRANT REVOKE VACUUM "
+
+fn word_byte(b: u8) -> bool {
+    (b>=97 && b<=122) || (b>=65 && b<=90) || (b>=48 && b<=57) || b==95 || b>=128
+}
+fn digit(b: u8) -> bool { b>=48 && b<=57 }
+fn space_byte(b: u8) -> bool { b==32 || b==9 || b==10 || b==13 }
+fn byte_or(q: str, i: u64) -> u8 { if i<q.len() { q.byte(i) } else { 0 } }
+fn upper(x: str) -> str { std.text.ascii_upper_str(x) }
+fn keyword(word: str) -> bool { KEYWORDS.contains(" ${upper(word)} ") }
+
+// Everything between tokens is plain text, so callers can fill the gaps.
+fn tokens(q: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n=q.len()
+    let i: u64=0
+    while i<n {
+        let b=q.byte(i)
+        let start=i
+        if (b==45 && byte_or(q,i+1)==45) || (b==35 && (i==0 || q.byte(i-1)==10)) {
+            while i<n && q.byte(i)!=10 { i+=1 }
+            out.push(Token { kind:COMMENT,start:start,end:i })
+        } else if b==47 && byte_or(q,i+1)==42 {
+            i+=2
+            while i<n && !(q.byte(i)==42 && byte_or(q,i+1)==47) { i+=1 }
+            i=std.num.min(n,i+2)
+            out.push(Token { kind:COMMENT,start:start,end:i })
+        } else if b==39 || b==34 || b==96 {
+            i+=1
+            while i<n && q.byte(i)!=b { i+=1 }
+            i=std.num.min(n,i+1)
+            if b==39 { out.push(Token { kind:STRING,start:start,end:i }) }
+        } else if digit(b) {
+            while i<n && (digit(q.byte(i)) || q.byte(i)==46) { i+=1 }
+            out.push(Token { kind:NUMBER,start:start,end:i })
+        } else if word_byte(b) {
+            while i<n && word_byte(q.byte(i)) { i+=1 }
+            if byte_or(q,i)==40 && !keyword(q[start..i]) { out.push(Token { kind:FUNCTION,start:start,end:i }) }
+            else if keyword(q[start..i]) { out.push(Token { kind:KEYWORD,start:start,end:i }) }
+        } else { i+=1 }
+    }
+    move out
+}
+
+// Semicolons inside quotes and comments do not end a statement.
+fn statement_at(q: str, caret: u64) -> str {
+    let n=q.len()
+    let start: u64=0
+    let last=""
+    let i: u64=0
+    while i<n {
+        let b=q.byte(i)
+        if b==39 || b==34 || b==96 {
+            i+=1
+            while i<n && q.byte(i)!=b { i+=1 }
+        } else if b==45 && byte_or(q,i+1)==45 {
+            while i<n && q.byte(i)!=10 { i+=1 }
+        } else if b==47 && byte_or(q,i+1)==42 {
+            while i<n && !(q.byte(i)==42 && byte_or(q,i+1)==47) { i+=1 }
+        } else if b==59 {
+            let part=q[start..i].trim()
+            if !part.is_empty() { last=part.clone() }
+            if caret<=i+1 && !last.is_empty() { return move last }
+            start=i+1
+        }
+        i+=1
+    }
+    if start>=n { return move last }
+    let rest=q[start..n].trim()
+    if rest.is_empty() { last } else { move rest }
+}
+
+// ---- Which statements run without asking on a guarded connection.
+// The databases quote and comment in different ways, so this only reads what they all agree on.
+// Anything else gives nothing, and nothing means ask.
+const STARTS: str = " SELECT WITH VALUES SHOW DESCRIBE DESC EXPLAIN PRAGMA "
+// Words that can change something, wherever they stand.
+const CHANGES: str = " INSERT UPDATE DELETE MERGE UPSERT REPLACE INTO CREATE ALTER DROP TRUNCATE RENAME GRANT REVOKE DENY SET RESET CALL EXEC EXECUTE DO COPY UNLOAD LOAD LOCK UNLOCK SHARE ANALYZE ANALYSE VACUUM OPTIMIZE ATTACH DETACH REINDEX CLUSTER REFRESH NOTIFY LISTEN UNLISTEN KILL SHUTDOWN BACKUP RESTORE DBCC RECONFIGURE BEGIN COMMIT ROLLBACK SAVEPOINT RELEASE DISCARD USE HANDLER PREPARE DEALLOCATE DECLARE OUTFILE DUMPFILE WAITFOR SAVE REVERT CHECKPOINT ENABLE DISABLE SEND RECEIVE BULK INSTALL IMPORT EXPORT FLUSH PURGE NEXTVAL "
+// Words that may stand before a bracket without being a function.
+const JOINERS: str = " SELECT DISTINCT ALL FROM JOIN ON USING WHERE AND OR NOT IN EXISTS ANY SOME AS BY HAVING LIMIT OFFSET FETCH OVER FILTER UNION INTERSECT EXCEPT MINUS VALUES CASE WHEN THEN ELSE BETWEEN LIKE ILIKE IS WITH MATERIALIZED LATERAL SETS CUBE ROLLUP TOP CHAR VARCHAR NVARCHAR NUMERIC DECIMAL FLOAT TIMESTAMP TIME "
+// Built-in functions that only compute. One that is missing here just means a question.
+const PURE: str = " COUNT SUM TOTAL AVG MIN MAX STDDEV VARIANCE MEDIAN ABS ROUND CEIL CEILING FLOOR POWER SQRT EXP LN LOG MOD SIGN TRUNC GREATEST LEAST COALESCE NULLIF IFNULL ISNULL NVL IIF IF CAST TRY_CAST CONVERT TYPEOF LOWER UPPER INITCAP LENGTH LEN CHAR_LENGTH CHARACTER_LENGTH OCTET_LENGTH TRIM LTRIM RTRIM SUBSTR SUBSTRING LEFT RIGHT REPLACE REVERSE REPEAT LPAD RPAD CONCAT CONCAT_WS INSTR POSITION STRPOS CHARINDEX SPLIT_PART REGEXP_REPLACE FORMAT PRINTF HEX QUOTE MD5 DATE DATETIME JULIANDAY STRFTIME UNIXEPOCH DATE_TRUNC DATE_PART DATE_FORMAT DATE_ADD DATE_SUB DATEDIFF DATEADD DATEPART TIMESTAMPDIFF YEAR MONTH DAY HOUR MINUTE SECOND EXTRACT AGE NOW GETDATE CURDATE TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER ROW_NUMBER RANK DENSE_RANK PERCENT_RANK CUME_DIST NTILE LAG LEAD FIRST_VALUE LAST_VALUE NTH_VALUE STRING_AGG GROUP_CONCAT ARRAY_AGG BOOL_AND BOOL_OR PERCENTILE_CONT PERCENTILE_DISC JSON_AGG JSONB_AGG JSON_OBJECT JSON_ARRAY JSON_EXTRACT JSON_VALUE JSON_QUERY JSON_EACH JSON_TREE JSON_ARRAY_LENGTH JSON_GROUP_ARRAY JSON_GROUP_OBJECT JSON_BUILD_OBJECT JSONB_BUILD_OBJECT ARRAY_LENGTH CARDINALITY GENERATE_SERIES UNNEST ROW RANDOM VERSION "
+// PRAGMAs that describe something, with or without a name in brackets.
+const PRAGMA_LISTS: str = " TABLE_INFO TABLE_XINFO TABLE_LIST INDEX_LIST INDEX_INFO INDEX_XINFO FOREIGN_KEY_LIST FOREIGN_KEY_CHECK DATABASE_LIST COLLATION_LIST FUNCTION_LIST MODULE_LIST PRAGMA_LIST COMPILE_OPTIONS "
+// PRAGMAs that report a setting on their own and change it when given a value.
+const PRAGMA_VALUES: str = " USER_VERSION APPLICATION_ID SCHEMA_VERSION PAGE_COUNT PAGE_SIZE FREELIST_COUNT ENCODING JOURNAL_MODE SYNCHRONOUS FOREIGN_KEYS CACHE_SIZE AUTO_VACUUM BUSY_TIMEOUT "
+
+fn plain_word(b:u8) -> bool { b<128 && word_byte(b) }
+// Words in capitals, each symbol alone, and ' for anything quoted.
+fn plain_parts(q:str) -> Option<Vec<str>> {
+    let out:Vec<str>=[]
+    let n=q.len()
+    let i:u64=0
+    while i<n {
+        let b=q.byte(i)
+        let next=byte_or(q,i+1)
+        if space_byte(b) { i+=1; continue }
+        // Backslashes, dollar quotes and # mean different things to different databases.
+        if b>=128 || b<32 || b==92 || b==36 || b==35 || b==123 { return .None }
+        if b==45 && next==45 {
+            // MySQL reads --1 as two minus signs.
+            if i+2<n && !space_byte(q.byte(i+2)) { return .None }
+            while i<n && q.byte(i)!=10 {
+                if q.byte(i)==13 && byte_or(q,i+1)!=10 { return .None }
+                i+=1
+            }
+            continue
+        }
+        if b==47 && next==47 { return .None }
+        if b==47 && next==42 {
+            // MySQL runs what is inside /*! */, and only some databases nest comments.
+            let kind=byte_or(q,i+2)
+            if kind==33 || kind==77 || kind==43 { return .None }
+            i+=2
+            while i<n && !(q.byte(i)==42 && byte_or(q,i+1)==47) {
+                if q.byte(i)==47 && byte_or(q,i+1)==42 { return .None }
+                i+=1
+            }
+            if i>=n { return .None }
+            i+=2
+            continue
+        }
+        if b==39 || b==34 || b==96 {
+            if next==b && byte_or(q,i+2)==b { return .None }
+            i+=1
+            while i<n && q.byte(i)!=b {
+                if q.byte(i)==92 { return .None }
+                i+=1
+            }
+            if i>=n { return .None }
+            i+=1
+            out.push("'")
+            continue
+        }
+        if b==91 {
+            // A name in SQL Server and SQLite, a list elsewhere.
+            let j=i+1
+            while j<n && q.byte(j)!=93 {
+                let c=q.byte(j)
+                if c==39 || c==34 || c==96 || c==91 { return .None }
+                j+=1
+            }
+            if j>=n { return .None }
+        }
+        if plain_word(b) {
+            let start=i
+            while i<n && plain_word(q.byte(i)) { i+=1 }
+            // E'…', q'[…]' and the like have their own rules.
+            if byte_or(q,i)==39 { return .None }
+            let word=q[start..i].clone()
+            out.push(upper(word))
+            continue
+        }
+        out.push(q[i..i+1].clone())
+        i+=1
+    }
+    .Some(move out)
+}
+fn pragma_reads(p:Vec<str>) -> bool {
+    let at:u64=1
+    if p.len()>3 && p[2]=="." { at=3 }
+    if at>=p.len() { return false }
+    let name=" ${p[at]} "
+    let rest=p.len()-at-1
+    if rest==0 { return PRAGMA_LISTS.contains(name) || PRAGMA_VALUES.contains(name) }
+    rest==3 && PRAGMA_LISTS.contains(name) && p[at+1]=="(" && p[at+3]==")"
+}
+// True only for one statement that is clearly a plain read. Anything unfamiliar is not.
+fn reads_only(q: str) -> bool {
+    let .Some(p)=plain_parts(q) else { return false }
+    while !p.is_empty() && p[p.len()-1]==";" { let _=p.pop() ?? "" }
+    if p.is_empty() || !STARTS.contains(" ${p[0]} ") { return false }
+    if p[0]=="PRAGMA" { return pragma_reads(p) }
+    for i in 0..p.len() {
+        let word=" ${p[i]} "
+        let next=if i+1<p.len() { p[i+1].clone() } else { "" }
+        let before=if i>0 { p[i-1].clone() } else { "" }
+        if p[i]==";" || (p[i]==":" && next=="=") { return false }
+        if CHANGES.contains(word) && !(p[i]=="REPLACE" && next=="(") { return false }
+        if p[i]=="VALUE" && before=="NEXT" || p[i]=="PLAN" && before=="EXPLAIN" { return false }
+        if next!="(" { continue }
+        if p[i]=="'" || p[i]=="]" { return false }
+        if !plain_word(p[i].byte(0)) { continue }
+        if JOINERS.contains(word) && before!="." { continue }
+        // A function with a schema in front can be anyone's.
+        if before=="." || !PURE.contains(word) { return false }
+    }
+    true
+}
+
+// One clause per line, keywords in capitals. Text inside quotes and comments is untouched.
+fn format_sql(q: str) -> str {
+    let marks=tokens(q)
+    let out=""
+    let i: u64=0
+    let m: u64=0
+    let depth: u64=0
+    let gap=false
+    let between=false
+    let listing=false
+    while i<q.len() {
+        if space_byte(q.byte(i)) { gap=true; i+=1; continue }
+        while m<marks.len() && marks[m].end<=i { m+=1 }
+        let known=m<marks.len() && marks[m].start==i
+        let end=if known { marks[m].end } else if word_byte(q.byte(i)) || q.byte(i)==34 || q.byte(i)==96 {
+            let quote=q.byte(i)
+            let j=i+1
+            if word_byte(quote) { while j<q.len() && word_byte(q.byte(j)) { j+=1 } }
+            else { while j<q.len() && q.byte(j)!=quote { j+=1 }; j=std.num.min(j+1,q.len()) }
+            j
+        } else {
+            let j=i+1
+            while j<q.len() && !q.is_char_boundary(j) { j+=1 }
+            j
+        }
+        let kind=if known { marks[m].kind } else { PLAIN }
+        let text=q[i..end].clone()
+        let word=if kind==KEYWORD { upper(text) } else { move text }
+        let fresh=kind==KEYWORD && depth==0 && " SELECT FROM WHERE GROUP ORDER HAVING LIMIT OFFSET UNION INTERSECT EXCEPT VALUES SET RETURNING LEFT RIGHT INNER CROSS FULL ".contains(" $word ")
+        let join=kind==KEYWORD && depth==0 && word=="JOIN" && !(out.ends_with("LEFT") || out.ends_with("RIGHT") || out.ends_with("INNER") || out.ends_with("OUTER") || out.ends_with("CROSS") || out.ends_with("FULL") || out.ends_with("NATURAL"))
+        let logic=kind==KEYWORD && depth==0 && !between && (word=="AND" || word=="OR")
+        if kind==KEYWORD && word=="BETWEEN" { between=true }
+        else if word=="AND" { between=false }
+        if fresh { listing=word=="SELECT" || word=="SET" }
+        if !out.is_empty() && !out.ends_with("\n") && !out.ends_with("    ") {
+            if fresh || join { out.push("\n") }
+            else if logic { out.push("\n    ") }
+            else if gap && !out.ends_with("(") && word!=")" && word!="," && word!=";" { out.push(" ") }
+        }
+        out.push(word)
+        if word=="(" { depth+=1 }
+        if word==")" && depth>0 { depth-=1 }
+        if word=="," && depth==0 && listing { out.push("\n    ") }
+        if kind==COMMENT || (word==";" && depth==0) { out.push("\n") }
+        gap=false
+        i=end
+    }
+    out.trim()
+}
+
+struct Snapshot { text: str = "", caret: u64 = 0 }
+struct Editor {
+    caret: u64 = 0
+    anchor: u64 = 0
+    // Column kept while moving up and down through shorter lines.
+    goal: Option<u64> = .None
+    top: f32 = 0.0
+    left: f32 = 0.0
+    past: Vec<Snapshot> = []
+    future: Vec<Snapshot> = []
+    typing: bool = false
+    sweeping: bool = false
+    focused: bool = false
+}
+fn line_start(q: str, at: u64) -> u64 {
+    let i=std.num.min(at,q.len())
+    while i>0 && q.byte(i-1)!=10 { i-=1 }
+    i
+}
+fn line_end(q: str, at: u64) -> u64 {
+    let i=std.num.min(at,q.len())
+    while i<q.len() && q.byte(i)!=10 { i+=1 }
+    i
+}
+fn line_number(q: str, at: u64) -> u64 {
+    let n: u64=0
+    for i in 0..std.num.min(at,q.len()) { if q.byte(i)==10 { n+=1 } }
+    n
+}
+// The editor is a character grid. East Asian and emoji characters take two cells.
+fn cells_wide(lead: u8) -> u64 {
+    if lead<128 { 1 } else if lead<192 { 0 } else if (lead>=227 && lead<=237) || lead>=240 { 2 } else { 1 }
+}
+fn column_of(q: str, start: u64, at: u64) -> u64 {
+    let n: u64=0
+    for i in start..std.num.max(start,std.num.min(at,q.len())) { n+=cells_wide(q.byte(i)) }
+    n
+}
+fn byte_at_column(q: str, start: u64, col: u64) -> u64 {
+    let i=start
+    let n: u64=0
+    while i<q.len() && q.byte(i)!=10 {
+        let w=cells_wide(q.byte(i))
+        if n+w>col && w>0 { break }
+        n+=w
+        i+=1
+        while i<q.len() && !q.is_char_boundary(i) { i+=1 }
+    }
+    i
+}
+fn selection(ed: Editor) -> (u64,u64) {
+    (std.num.min(ed.caret,ed.anchor),std.num.max(ed.caret,ed.anchor))
+}
+fn selected_text(q: str, ed: Editor) -> str {
+    let (a,b)=selection(ed)
+    q[a..b].clone()
+}
+fn place(mut ed: Editor, at: u64, extend: bool) {
+    ed.caret=at
+    if !extend { ed.anchor=at }
+    ed.goal=.None
+    ed.typing=false
+}
+fn step_left(q: str, at: u64) -> u64 {
+    if at==0 { return 0 }
+    let i=at-1
+    while i>0 && !q.is_char_boundary(i) { i-=1 }
+    i
+}
+fn step_right(q: str, at: u64) -> u64 {
+    if at>=q.len() { return q.len() }
+    let i=at+1
+    while i<q.len() && !q.is_char_boundary(i) { i+=1 }
+    i
+}
+fn word_left(q: str, at: u64) -> u64 {
+    let i=at
+    while i>0 && !word_byte(q.byte(i-1)) { i-=1 }
+    while i>0 && word_byte(q.byte(i-1)) { i-=1 }
+    i
+}
+fn word_right(q: str, at: u64) -> u64 {
+    let i=at
+    while i<q.len() && !word_byte(q.byte(i)) { i+=1 }
+    while i<q.len() && word_byte(q.byte(i)) { i+=1 }
+    i
+}
+fn target_of(q: str, at: u64, unit: ui.CaretUnit, right: bool) -> u64 {
+    match unit {
+        .Word => if right { word_right(q,at) } else { word_left(q,at) }
+        .Line => if right { line_end(q,at) } else { line_start(q,at) }
+        _ => if right { step_right(q,at) } else { step_left(q,at) }
+    }
+}
+fn select_word(q: str, mut ed: Editor, at: u64) {
+    let a=at
+    let b=at
+    while a>0 && word_byte(q.byte(a-1)) { a-=1 }
+    while b<q.len() && word_byte(q.byte(b)) { b+=1 }
+    if a==b { b=step_right(q,at) }
+    place(mut ed,a,false)
+    ed.caret=b
+}
+fn move_line(q: str, mut ed: Editor, down: bool, lines: u64, extend: bool) {
+    let start=line_start(q,ed.caret)
+    let col=ed.goal ?? column_of(q,start,ed.caret)
+    let at=start
+    for _i in 0..lines {
+        if down {
+            let end=line_end(q,at)
+            if end>=q.len() { at=line_start(q,q.len()); break }
+            at=end+1
+        } else {
+            if at==0 { break }
+            at=line_start(q,at-1)
+        }
+    }
+    let edge=at==start
+    let next=if edge && down { q.len() } else if edge { 0 } else { byte_at_column(q,at,col) }
+    place(mut ed,next,extend)
+    ed.goal=.Some(col)
+}
+fn remember(q: str, mut ed: Editor) {
+    ed.past.push(Snapshot { text:q.clone(),caret:ed.caret })
+    if ed.past.len()>200 { let _=ed.past.remove(0) ?? Snapshot {} }
+    ed.future.clear()
+}
+fn insert(mut q: str, mut ed: Editor, text: str, typing: bool = false) {
+    let (a,b)=selection(ed)
+    // Leave room for the driver's 64 KB statement limit.
+    if q.len()-(b-a)+text.len()>65000 { return }
+    if !(typing && ed.typing && a==b) { remember(q,mut ed) }
+    q="${q[0..a]}$text${q[b..q.len()]}"
+    place(mut ed,a+text.len(),false)
+    ed.typing=typing && !text.ends_with(" ") && !text.ends_with("\n")
+}
+fn erase(mut q: str, mut ed: Editor, unit: ui.CaretUnit, right: bool) {
+    if ed.caret==ed.anchor { ed.anchor=target_of(q,ed.caret,unit,right) }
+    if ed.caret!=ed.anchor { insert(mut q,mut ed,"") }
+}
+fn step_history(mut q: str, mut ed: Editor, redo: bool) {
+    let from=if redo { std.mem.take(mut ed.future) } else { std.mem.take(mut ed.past) }
+    if !from.is_empty() {
+        let old=from.pop() ?? Snapshot {}
+        let now=Snapshot { text:q.clone(),caret:ed.caret }
+        if redo { ed.past.push(move now) } else { ed.future.push(move now) }
+        let at=std.num.min(old.caret,old.text.len())
+        q=old.text.clone()
+        place(mut ed,at,false)
+    }
+    if redo { ed.future=move from } else { ed.past=move from }
+}
+fn new_line(mut q: str, mut ed: Editor) {
+    let (a,_)=selection(ed)
+    let start=line_start(q,a)
+    let end=start
+    while end<a && (q.byte(end)==32 || q.byte(end)==9) { end+=1 }
+    let indent=q[start..end].clone()
+    insert(mut q,mut ed,"\n$indent")
+}
+// Indent, outdent or comment every line the selection touches.
+fn edit_lines(mut q: str, mut ed: Editor, action: u64) {
+    let (a,b)=selection(ed)
+    let start=line_start(q,a)
+    let end=line_end(q,if b>a && q.byte(b-1)==10 { b-1 } else { b })
+    let lines=q[start..end].clone().split("\n")
+    let all=true
+    for line in lines { if !line.trim().starts_with("--") && !line.trim().is_empty() { all=false } }
+    let out: Vec<str>=[]
+    for line in lines {
+        if action==0 { out.push("    $line") }
+        else if action==1 {
+            let cut: u64=0
+            while cut<4 && cut<line.len() && line.byte(cut)==32 { cut+=1 }
+            out.push(line[cut..line.len()].clone())
+        } else if all {
+            let skip=line.find("--") ?? 0
+            let rest=line[std.num.min(skip+2,line.len())..line.len()].clone()
+            out.push("${line[0..std.num.min(skip,line.len())]}${if rest.starts_with(" ") { rest[1..rest.len()].clone() } else { move rest }}")
+        } else { out.push("-- $line") }
+    }
+    let text=std.text.join(out,"\n")
+    ed.anchor=start
+    ed.caret=end
+    insert(mut q,mut ed,text)
+    ed.anchor=start
+}
+
+test "only a single plain read runs without asking" {
+    let reads=[
+        "SELECT 1","select * from t where name='drop table; --' limit 10;","SELECT 1;  ;\n","-- note\nSELECT 1 /* delete */",
+        "with a as (select 1) select * from a","SELECT count(*), max(\"a\") FROM t WHERE id IN (1,2) GROUP BY b HAVING count(*)>1",
+        "SELECT replace(a,'x','y'), \"update\", [name] FROM t","SELECT 'it''s' FROM t",
+        "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t","EXPLAIN SELECT * FROM t","EXPLAIN QUERY PLAN SELECT 1",
+        "SHOW TABLES","VALUES (1),(2)","SELECT created_at, updated_at FROM t","SELECT * FROM a LEFT JOIN b USING (id) UNION SELECT * FROM c",
+        "PRAGMA table_info(t)","PRAGMA table_info('t');","PRAGMA main.index_list(t)","PRAGMA user_version","PRAGMA journal_mode",
+    ]
+    let wrong:Vec<str>=[]
+    for q in reads { if !reads_only(q) { wrong.push("asks: $q") } }
+    let asks=[
+        "","-- only a note","CALL x()","COPY (SELECT 1) TO 'f'","SET x=(select 1)",
+        // SQLite changes these with brackets as well as with an equals sign.
+        "PRAGMA user_version=5","PRAGMA user_version(5)","PRAGMA main.user_version(5)","PRAGMA journal_mode(wal)","PRAGMA journal_mode = delete",
+        "PRAGMA foreign_keys(0)","PRAGMA writable_schema(1)","PRAGMA optimize","PRAGMA wal_checkpoint","PRAGMA incremental_vacuum(9)","PRAGMA shrink_memory",
+        "PRAGMA","PRAGMA table_info(t); PRAGMA user_version(5)","PRAGMA user_version(5); SELECT 1",
+        // More than one statement.
+        "SELECT 1; DELETE FROM t","SELECT 1; SELECT 2","SELECT 1;\n-- note\nDROP TABLE t","DELETE FROM t; SELECT 1","SELECT 1 EXEC sp_x",
+        // Reads that write.
+        "with a as (delete from t returning *) select * from a","with a as (select 1) insert into b select * from a","SELECT * INTO b FROM a",
+        "SELECT * FROM t FOR UPDATE","SELECT * FROM t FOR NO KEY UPDATE","SELECT * FROM t FOR SHARE","EXPLAIN ANALYZE DELETE FROM t","EXPLAIN (ANALYZE) SELECT f()",
+        "SELECT nextval('s')","SELECT setval ('s',1)","SELECT s.NEXTVAL FROM dual","SELECT NEXT VALUE FOR s","SELECT pg_terminate_backend(1)",
+        "SELECT lo_unlink(1)","SELECT mine.count(1)","SELECT \"nextval\"('s')","SELECT [f](1)","SELECT load_extension('x')","SELECT @a:=1",
+        // Quotes and comments that hide a second statement from some databases.
+        "SELECT '\''; DELETE FROM t; -- '","SELECT $$'$$; DELETE FROM t; --'","SELECT 1 --1; DELETE FROM t","SELECT 1 # '\n; DELETE FROM t; -- '",
+        "SELECT 1 /*! ; DELETE FROM t */","SELECT 1 /* /* */ ; DELETE FROM t; -- */","SELECT [']; DELETE FROM t --']","SELECT 1 -- \rDELETE FROM t",
+        "SELECT q'[']'; DELETE FROM t; --'","SELECT ''' ' '''; DELETE FROM t; --'","SELECT 'open","SELECT 1 /* open","SELECT 1\u{a0}DELETE FROM t",
+    ]
+    for q in asks { if reads_only(q) { wrong.push("runs: $q") } }
+    assert std.text.join(wrong,"\n")==""
+}
+test "SQL tokens, statements and formatting" {
+    let q="select count(*), 'a;b' from t -- note;\nwhere n > 10; delete from x"
+    let kinds: Vec<str>=[]
+    for t in tokens(q) { kinds.push("${t.kind}${q[t.start..t.end]}") }
+    assert kinds[0]=="1select" && kinds[1]=="2count" && kinds[2]=="3'a;b'" && kinds.contains("5-- note;") && kinds.contains("410")
+    assert statement_at(q,3).ends_with("n > 10") && statement_at(q,q.len())=="delete from x"
+    assert statement_at("select 1;\n",10)=="select 1"
+    assert reads_only("SELECT 1") && reads_only("with a as (select 1) select * from a") && !reads_only(q)
+    assert !reads_only("with a as (select 1) insert into b select * from a") && !reads_only("PRAGMA user_version = 3") && !reads_only("CALL x()")
+    assert format_sql("select a,  b from t where x=1 and y between 2 and 3 order by a")=="SELECT a,\n    b\nFROM t\nWHERE x=1\n    AND y BETWEEN 2 AND 3\nORDER BY a"
+    assert format_sql("select 'from  x', max( a ) from t left join u on t.a=u.a")=="SELECT 'from  x',\n    max(a)\nFROM t\nLEFT JOIN u ON t.a=u.a"
+}
+test "editor moves by character, word and line with undo" {
+    let q="héllo wörld\n漢字 x"
+    let ed=Editor {}
+    place(mut ed,step_right(q,1),false)
+    assert ed.caret==3
+    move_line(q,mut ed,true,1,false)
+    assert ed.caret==17
+    move_line(q,mut ed,false,1,false)
+    assert ed.caret==3
+    place(mut ed,word_right(q,ed.caret),true)
+    assert selected_text(q,ed)=="llo"
+    insert(mut q,mut ed,"y",true)
+    insert(mut q,mut ed,"z",true)
+    assert q.starts_with("héyz wörld")
+    step_history(mut q,mut ed,false)
+    assert q.starts_with("héllo")
+    step_history(mut q,mut ed,true)
+    assert q.starts_with("héyz")
+    q="a\nb"
+    place(mut ed,0,false)
+    ed.caret=3
+    edit_lines(mut q,mut ed,2)
+    assert q=="-- a\n-- b"
+    edit_lines(mut q,mut ed,2)
+    assert q=="a\nb"
+    edit_lines(mut q,mut ed,0)
+    edit_lines(mut q,mut ed,1)
+    assert q=="a\nb"
+    place(mut ed,q.len(),false)
+    erase(mut q,mut ed,.Line,false)
+    assert q=="a\n"
+}

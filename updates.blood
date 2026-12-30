@@ -1,0 +1,166 @@
+namespace bloodquery
+
+// Matches package.blood; a test keeps the two in step.
+const VERSION: str = "0.1.3"
+const UPDATER: i32 = 40
+const UPDATE_SLOT: i32 = 30
+const RELEASES: str = "https://github.com/blue-hex/bloodquery/releases/"
+const SIX_HOURS: i64 = 21600000
+
+// 0 quiet, 1 checking, 2 available, 3 installing, 4 installed, 5 failed, 6 up to date.
+struct Update {
+    state: u64 = 0
+    // Asked for by the user, so a quiet result is worth a word.
+    asked: bool = false
+    version: str = ""
+    url: str = ""
+    sha: str = ""
+    page: str = ""
+    note: str = ""
+}
+
+// "v1.2.3" becomes one comparable number. Anything else is not a release.
+fn version_rank(tag:str) -> Option<u64> {
+    let text=if tag.starts_with("v") { tag[1..tag.len()] } else { tag[0..tag.len()] }
+    let parts=text.clone().split(".")
+    if parts.len()!=3 { return .None }
+    let out:u64=0
+    for p in parts {
+        if p.is_empty() || p.len()>6 { return .None }
+        for i in 0..p.len() { let c=p.byte(i); if c<48 || c>57 { return .None } }
+        let n:Option<u64> = try std.num.parse_u64(p)
+        let .Some(x)=n else { return .None }
+        out=out*1000000+x
+    }
+    .Some(out)
+}
+fn package_name() -> str {
+    if std.os.target() is .MacOs { "BloodQuery-macOS-arm64.dmg" } else if std.os.target() is .Windows { "BloodQuery-Windows-x64-setup.exe" } else { "BloodQuery-Linux-x64.deb" }
+}
+// Every published release so far is marked as a pre-release, so the whole list is read rather
+// than GitHub's "latest". Drafts and releases without this system's package are passed over.
+fn newest_release(reply:str,mine:str,package:str) -> Option<Update> fails { std.json.Bad } {
+    let best=version_rank(mine) ?? 0
+    let found:Option<Update> = .None
+    let list=std.json.Cursor.new(reply)
+    while list.next_elem()? is .Some(item) {
+        if item.field("draft")?.as_bool()? { continue }
+        let tag=item.field("tag_name")?.as_str()?
+        let .Some(rank)=version_rank(tag) else { continue }
+        if rank<=best { continue }
+        let assets=item.field("assets")?
+        while assets.next_elem()? is .Some(asset) {
+            if asset.field("name")?.as_str()?!=package { continue }
+            let url=asset.field("browser_download_url")?.as_str()?
+            let digest=asset.str_or("digest","")?
+            if !url.starts_with("${RELEASES}download/") || !digest.starts_with("sha256:") || digest.len()!=71 { continue }
+            best=rank
+            found=.Some(Update { state:2,version:(if tag.starts_with("v") { tag[1..tag.len()] } else { tag[0..tag.len()] }).clone(),url:move url,sha:digest[7..71].clone(),page:"${RELEASES}tag/$tag" })
+        }
+    }
+    move found
+}
+// Runs in the worker process.
+fn update_request(req:std.json.Cursor,op:str) needs { Native } fails { Problem,std.json.Bad } {
+    if op=="install" {
+        let url=req.field("url")?.as_str()?
+        if !url.starts_with("${RELEASES}download/") { reject("Unexpected download address")? }
+        Native.arg(0,url)
+        Native.arg(1,req.field("sha")?.as_str()?)
+        Native.arg(2,req.field("version")?.as_str()?)
+        let _=invoke(8)?
+        single_column("done",["yes"])
+        return
+    }
+    Native.arg(0,"https://api.github.com/repos/blue-hex/bloodquery/releases?per_page=20")
+    Native.arg(1,"")
+    Native.arg(2,"User-Agent: BloodQuery")
+    Native.arg(3,"Accept: application/vnd.github+json")
+    for i in 4i32..9 { Native.arg(i,"") }
+    let reply=invoke(7)?
+    let rows:Vec<Vec<str>>=[]
+    if newest_release(reply,VERSION,package_name())? is .Some(u) { rows.push([u.version.clone(),u.url.clone(),u.sha.clone(),u.page.clone()]) }
+    emit(["version","url","sha","page"],rows)
+}
+
+// ---- In the window
+fn updater_busy(a:App) -> bool { a.update.state==1 || a.update.state==3 }
+fn look_for_updates(mut a:App,asked:bool,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if !asked { cmds.after(std.time.millis(SIX_HOURS),.CheckUpdates(false)) }
+    if !a.saving && !asked || !asked && !a.updates { return }
+    if updater_busy(a) || a.update.state==4 { return }
+    // An offer already on screen stays until it is answered.
+    if a.update.state==2 && !asked { return }
+    a.update=Update { state:1,asked:asked }
+    let _=Driver.select(UPDATE_SLOT)
+    Driver.start(UPDATER,"{}","")
+    cmds.after(std.time.millis(50),.Poll(UPDATE_SLOT))
+}
+fn install_update(mut a:App,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.desktop.DesktopSys } {
+    if a.update.url.is_empty() || updater_busy(a) { return }
+    if !(std.os.target() is .MacOs) { open_page(mut a); return }
+    a.update.state=3
+    a.update.note=""
+    let _=Driver.select(UPDATE_SLOT)
+    Driver.start(0,"",std.json.encode(Download { op:"install",url:a.update.url.clone(),sha:a.update.sha.clone(),version:a.update.version.clone() }))
+    cmds.after(std.time.millis(50),.Poll(UPDATE_SLOT))
+}
+@derive(std.Json)
+struct Download { op: str, url: str, sha: str, version: str }
+fn open_page(mut a:App) needs { ui.desktop.DesktopSys } {
+    let page=if a.update.page.is_empty() { RELEASES.clone() } else { a.update.page.clone() }
+    let opened:Option<()> = provide { ui.desktop.Host.Live } { try ui.desktop.open_url(page) }
+    if opened.is_none() { a.problem="Open $page in your browser." }
+}
+fn update_result(mut a:App,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if !updater_busy(a) { return }
+    let _=Driver.select(UPDATE_SLOT)
+    if Driver.ready()==0 { cmds.after(std.time.millis(120),.Poll(UPDATE_SLOT)); return }
+    let buf=Vec.filled<u8>(2048,0)
+    let failed=cell(0,mut buf)
+    let g=result(false)
+    if a.update.state==3 {
+        a.update.state=if failed.is_empty() { 4 } else { 5 }
+        a.update.note=move failed
+        Driver.drop(UPDATE_SLOT)
+        return
+    }
+    let asked=a.update.asked
+    if !failed.is_empty() {
+        // A background check that fails, such as offline, is nobody's problem.
+        a.update=if asked { Update { state:5,note:"Could not reach GitHub to check for updates." } } else { Update {} }
+        Driver.drop(UPDATE_SLOT)
+        return
+    }
+    if g.rows.is_empty() {
+        a.update=Update { state:if asked { 6 } else { 0 } }
+        Driver.drop(UPDATE_SLOT)
+        return
+    }
+    let row=g.rows[0].clone()
+    if row[0]==a.skip && !asked { a.update=Update {}; Driver.drop(UPDATE_SLOT); return }
+    a.update=Update { state:2,version:row[0].clone(),url:row[1].clone(),sha:row[2].clone(),page:row[3].clone() }
+}
+
+fn fake_release(tag:str,draft:str,host:str,sha:str) -> str {
+    "{\"draft\":$draft,\"tag_name\":\"$tag\",\"assets\":[{\"name\":\"x.dmg\",\"digest\":\"sha256:$sha\",\"browser_download_url\":\"$host/$tag/x.dmg\"}]}"
+}
+test "releases are ranked and matched to this system" {
+    assert (version_rank("v0.1.10") ?? 0) > (version_rank("0.1.9") ?? 0)
+    assert (version_rank("v1.0.0") ?? 0) > (version_rank("v0.99.99") ?? 0)
+    assert version_rank("v0.2.0-rc1").is_none() && version_rank("latest").is_none() && version_rank("1.2").is_none()
+    let sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let good="${RELEASES}download"
+    let list="[${fake_release("v0.1.9","false",good,sha)},${fake_release("v0.3.0","true",good,sha)},${fake_release("v0.1.10","false",good,sha)},${fake_release("v0.9.0","false","https://example.com",sha)}]"
+    let .Some(u)=newest_release(list,"0.1.3","x.dmg")? else { assert false; return }
+    assert u.version=="0.1.10" && u.sha==sha && u.page.ends_with("/tag/v0.1.10")
+    assert newest_release(list,"0.1.10","x.dmg")? is .None
+    assert newest_release(list,"0.1.3","y.exe")? is .None
+}
+test "the version in the app matches the package" {
+    provide { std.sys.Host } {
+        // The Windows build stages the package in a folder named app.
+        let text=std.sys.Fs.read_text("package.blood") ?? std.sys.Fs.read_text("app/package.blood")?
+        assert text.contains("version: \"$VERSION\"")
+    }
+}

@@ -99,6 +99,8 @@ fn required(s:Session,key:str) -> str needs { std.sys.Env } fails { Problem } {
 fn init_session(code:i32) -> Session needs { Native,std.sys.Env,std.sys.Fs } fails { Problem,std.json.Bad } {
     let name=incoming(0)?
     if code==16 { return Session {code:code,name:move name} }
+    // The connection form sends its settings directly; a plain name is a saved profile.
+    if name.starts_with("{") { return Session {code:code,config:move name} }
     let home=std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "")
     let path=std.path.join(home,".bloodquery/profiles.json")
     let file=std.sys.Fs.read_text(path) ?? "{}"
@@ -115,6 +117,7 @@ fn dispatch_request(mut s:Session, code:i32) needs { Native,std.sys.Env,std.sys.
     let op=req.field("op")?.as_str()?
     let table=req.str_or("table","")?
     let page=req.u64_or("page",0)?
+    if s.code==UPDATER { update_request(req,op)?; return }
     if s.code==25 { redis_request(mut s,req,op,page)? }
     else if s.code==24 { mongo_request(s,req,op,table,page)? }
     else if s.code>=26 || s.code==20 || s.code==21 { cloud_request(mut s,req,op,table,page)? }

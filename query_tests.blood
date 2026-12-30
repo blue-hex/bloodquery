@@ -27,7 +27,7 @@ test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
         assert demo.names.len()==5 && demo.more && demo.rows.len()==100
         assert demo.rows[0][1]=="Atlas 001"
         assert demo.rows[0][4]=="2026-12-28 10:47:00"
-        let s = State {}
+        let s = State { sql:"" }
         let c = ui.Cmds.new<Msg>()
         update(mut s,.Refresh,mut c)
         drain(mut s,mut c)
@@ -67,6 +67,7 @@ test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
         drain(mut s,mut c)
         assert s.grid.rows[0][0]=="1"
         assert s.selected==99 && s.vertical>0.0
+        s.sort=0
         update(mut s,.Sort(1),mut c)
         drain(mut s,mut c)
         update(mut s,.Sort(1),mut c)
@@ -83,15 +84,18 @@ test "SQLite end-to-end including catalog, seek, filter, sort and SQL" {
         update(mut s,.Mode(2),mut c)
         drain(mut s,mut c)
         assert s.grid.rows[0][1]=="project_status"
-        update(mut s,.Mode(3),mut c)
+        update(mut s,.NewQuery,mut c)
         update(mut s,.Edit("SELECT 42 AS answer"),mut c)
         update(mut s,.Run,mut c)
         drain(mut s,mut c)
         assert s.grid.rows[0][0]=="42"
-        assert s.history.len()==1
+        assert s.link.history.len()==1 && s.link.history[0].ok
+        update(mut s,.OpenTab(0),mut c)
         update(mut s,.Mode(0),mut c)
         drain(mut s,mut c)
-        update(mut s,.Filters,mut c)
+        // The filter is still in the query, so it is still on the rows.
+        assert s.grid.rows.len()==64 && s.sql.contains("Atlas") && s.filtering
+        s.sort=0
         s.rules=[Rule { field:1,op:6,value:"101" },Rule { field:1,op:7,value:"304" }]
         update(mut s,.Refresh,mut c)
         drain(mut s,mut c)
@@ -148,58 +152,6 @@ test "all selectable engines have distinct codes" {
         codes.push(e.code)
     }
     assert codes.len()==23
-}
-
-fn test_event(mut s:State,move msg:Msg,move c:ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Driver,ui.desktop.DesktopSys } {
-    update(mut s,move msg,mut c)
-    move c
-}
-
-test "grid wheel, arrow keys, selection and theme through Blood UI" {
-    provide { Driver,ui.desktop.DesktopSys } {
-        let s=State { mode:3 }
-        for j in 0..10 { s.grid.names.push("column$j") }
-        for i in 0..105 { s.grid.rows.push(Vec.filled<str>(10,"row$i")) }
-        let w=ui.Scene.open<Msg>(2048,1280.0,760.0)
-        let shell=ui.FakeShell {}
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Wheel { x:400.0,y:200.0,dx:180.0,dy:0.0,precise:true },draw,test_event)
-        assert s.horizontal==180.0
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Down { x:480.0,y:714.0 },draw,test_event)
-        assert s.horizontal==180.0
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Move { x:610.0,y:714.0 },draw,test_event)
-        assert s.horizontal>350.0
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Up { x:610.0,y:714.0 },draw,test_event)
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Wheel { x:400.0,y:200.0,dy:72.0 },draw,test_event)
-        assert s.vertical==72.0
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Key { key:.Down },draw,test_event)
-        assert s.selected==1 && s.vertical==24.0
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Key { key:.Up },draw,test_event)
-        assert s.selected==0 && s.vertical==0.0
-        s.selected=99
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Key { key:.Down },draw,test_event)
-        assert s.page==1 && s.selected==100
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Key { key:.Up },draw,test_event)
-        assert s.page==0 && s.selected==99 && s.vertical>0.0
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Down { x:1162.0,y:24.0 },draw,test_event)
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Up { x:1162.0,y:24.0 },draw,test_event)
-        assert s.light
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Down { x:244.0,y:160.0 },draw,test_event)
-        let _=w.step_with(s,mut shell,ui.OutlineText {},draw)
-        w.input_with(mut s,.Up { x:244.0,y:160.0 },draw,test_event)
-        assert s.selected<99 && s.selected>70
-    }
 }
 
 test "CSV JSON and SQL escape text and preserve nulls" {

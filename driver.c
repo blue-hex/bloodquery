@@ -1,4 +1,4 @@
-// Single-flight database worker. Only read result memory after bq_ready acquires it.
+// One request at a time per session. Only read result memory after bq_ready acquires it.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,36 +18,30 @@
 #define library(name) dlopen(name,RTLD_LOCAL|RTLD_NOW)
 #endif
 
-static sqlite3 *db;
-static void *pg;
-static atomic_int busy;
-static char pg_profile[4096],address[4096],sql[65536],error[2048];
-static int opening, engine;
-static uint64_t width,height,elapsed;
-static int has_more;
+#include "native/session.h"
 void bq_more(void){has_more=1;}
-static size_t used;
-static char arena[4*1024*1024];
-static uint32_t cells[65536];
-static unsigned char nulls[65536];
 int32_t bq_is_null(uint64_t i){return i<65536 && nulls[i];}
 static void fail(const char *message) {
     snprintf(error,sizeof error,"%s",message ? message : "Database error");
 }
 #include "native/install.h"
 #include "native/export.h"
+#include "native/images.h"
 static void put(size_t i,const char *s) {
     if (*error) return;
     if(i<65536)nulls[i]=!s;
     if (!s) s="NULL";
     size_t n=strlen(s)+1;
-    if (i>=sizeof cells/sizeof *cells || n>sizeof arena-used) {
+    if (i>=CELLS || n>sizeof arena-used) {
         fail("Result exceeds preview memory. Select fewer or smaller columns.");
         return;
     }
     cells[i]=(uint32_t)used;
     memcpy(arena+used,s,n);
     used+=n;
+}
+static void put_type(size_t i,const char *name) {
+    if(i<TYPED)snprintf(cur->types[i],sizeof cur->types[i],"%s",name?name:"");
 }
 static void sqlite_query(void) {
     sqlite3_stmt *q=NULL;
@@ -58,7 +52,10 @@ static void sqlite_query(void) {
         fail("Run one statement at a time.");sqlite3_finalize(q);return;
     }
     width=sqlite3_column_count(q);
-    for(unsigned i=0;i<width;i++) put(i,sqlite3_column_name(q,i));
+    for(unsigned i=0;i<width;i++){
+        put(i,sqlite3_column_name(q,i));
+        put_type(i,sqlite3_column_decltype(q,i));
+    }
     int rc;
     while((rc=sqlite3_step(q))==SQLITE_ROW) {
         if(height==10000){fail("Add LIMIT to preview up to 10,000 rows.");break;}
@@ -79,10 +76,11 @@ static void sqlite_query(void) {
  X(void*,PQconnectdbParams,(const char*const*,const char*const*,int)) X(int,PQstatus,(void*)) X(void,PQfinish,(void*)) \
  X(char*,PQerrorMessage,(void*)) X(int,PQsetSingleRowMode,(void*)) X(void*,PQgetResult,(void*)) X(int,PQsendQueryParams,(void*,const char*,int,const unsigned*,const char*const*,const int*,const int*,int)) \
  X(int,PQresultStatus,(void*)) X(int,PQnfields,(void*)) X(int,PQntuples,(void*)) \
+ X(void*,PQgetCancel,(void*)) X(int,PQcancel,(void*,char*,int)) X(void,PQfreeCancel,(void*)) X(unsigned,PQftype,(void*,int)) \
  X(char*,PQfname,(void*,int)) X(int,PQgetisnull,(void*,int,int)) X(char*,PQgetvalue,(void*,int,int)) X(void,PQclear,(void*))
 #define DECLARE(t,n,a) static t (*n)a;
 PQ_API(DECLARE)
-static int load_pg(void){
+static int find_pg(void){
     static void *lib;
     if(!lib){
 #ifdef __APPLE__
@@ -100,6 +98,22 @@ static int load_pg(void){
     PQ_API(LOAD)
     return 1;
 }
+static int load_pg(void){
+    lock_clients();
+    int found=find_pg();
+    unlock_clients();
+    return found;
+}
+static const char *pg_type(unsigned oid){
+    switch(oid){
+        case 16:return "boolean";case 17:return "bytea";case 20:return "bigint";case 21:return "smallint";
+        case 23:return "integer";case 25:return "text";case 26:return "oid";case 114:return "json";
+        case 700:return "real";case 701:return "double";case 1042:return "char";case 1043:return "varchar";
+        case 1082:return "date";case 1083:return "time";case 1114:return "timestamp";case 1184:return "timestamptz";
+        case 1186:return "interval";case 1700:return "numeric";case 2950:return "uuid";case 3802:return "jsonb";
+        case 1007:return "integer[]";case 1009:return "text[]";case 1016:return "bigint[]";default:return "";
+    }
+}
 static void postgres_query(void) {
     if(!PQsendQueryParams(pg,sql,0,NULL,NULL,NULL,NULL,0)){
         fail(PQerrorMessage(pg));return;
@@ -116,7 +130,7 @@ static void postgres_query(void) {
         if(status!=1 && status!=2 && status!=9)fail(PQerrorMessage(pg));
         if(!width && !*error){
             width=PQnfields(r);
-            for(unsigned i=0;i<width;i++)put(i,PQfname(r,i));
+            for(unsigned i=0;i<width;i++){put(i,PQfname(r,i));put_type(i,pg_type(PQftype(r,i)));}
         }
         for(int j=0;j<PQntuples(r) && !*error;j++){
             if(height==10000){fail("Add LIMIT to preview up to 10,000 rows.");break;}
@@ -178,13 +192,23 @@ static uint64_t micros(void){
     timespec_get(&ts,TIME_UTC);
     return (uint64_t)ts.tv_sec*1000000+ts.tv_nsec/1000;
 }
-#ifdef _WIN32
-static DWORD WINAPI worker(void *unused)
-#else
-static void *worker(void *unused)
-#endif
+static TASK release(void *data){
+    cur=data;
+    stop_bridge(&active);
+    close_db();
+    if(cur==&first)memset(&first,0,sizeof first);
+    else free(cur);
+    return 0;
+}
+// Closing waits for the worker: whichever side takes `busy` last frees the session.
+static void finish_request(void){
+    Session *s=cur;
+    atomic_store(&busy,0);
+    if(atomic_load(&s->closed) && !atomic_exchange(&s->pending,1))release(s);
+}
+static TASK worker(void *data)
 {
-    (void)unused;
+    cur=data;
     uint64_t start=micros();
     // Publish a connection only once the catalog read also succeeds.
     void *old_pg=pg;
@@ -212,6 +236,7 @@ static void *worker(void *unused)
     if(!opening && active.process){exchange_grid(&active);goto done;}
     if(opening && !*error)connect_db();
     if(!*error){
+        if(pg)atomic_store(&cur->pg_cancel,PQgetCancel(pg));
         if(my)mysql_query_grid();
         else if(pg)postgres_query();
         else if(db && engine==-1){
@@ -249,14 +274,21 @@ static void *worker(void *unused)
     }
 done:
     if(initialized)mysql_thread_end();
+    // A late cancel must not reach the next query on this connection.
+    while(atomic_load(&cur->cancelling))rest();
+    void *token=atomic_exchange(&cur->pg_cancel,NULL);
+    if(token)PQfreeCancel(token);
+    if(atomic_load(&cur->cancelled) && *error)fail(active.process || pg || db?"Stopped.":"Stopped. Reconnect to continue.");
     memset(address,0,sizeof address);
     elapsed=micros()-start;
-    atomic_store(&busy,0);
+    finish_request();
     return 0;
 }
 void bq_start(int32_t mode,const char *path,size_t n,const char *query,size_t len){
     if(atomic_exchange(&busy,1))return;
     has_more=0;width=height=used=elapsed=0;
+    atomic_store(&cur->cancelled,0);
+    memset(cur->types,0,sizeof cur->types);
     if(mode>=13 || (mode==0 && active.process))memset(nulls,0,sizeof nulls);
     error[0]=0;
     if(n>=sizeof address || len>=sizeof sql || (n && memchr(path,0,n))||memchr(query,0,len)){
@@ -267,14 +299,43 @@ void bq_start(int32_t mode,const char *path,size_t n,const char *query,size_t le
     memcpy(sql,query,len);sql[len]=0;
     opening=mode>0;
     engine=mode;
-#ifdef _WIN32
-    HANDLE t=CreateThread(NULL,0,worker,NULL,0,NULL);
-    if(t){CloseHandle(t);return;}
-#else
-    pthread_t t;
-    if(!pthread_create(&t,NULL,worker,NULL)){pthread_detach(t);return;}
-#endif
+    if(start_task(worker,cur))return;
     fail("Cannot start database thread.");atomic_store(&busy,0);
+}
+// The UI thread works with one session at a time. A slot is created on first use.
+int32_t bq_select(int32_t slot){
+    if(slot<0 || slot>=SESSIONS)return 0;
+    if(!sessions[slot])sessions[slot]=calloc(1,sizeof(Session));
+    if(!sessions[slot])return 0;
+    cur=sessions[slot];
+    return 1;
+}
+void bq_drop(int32_t slot){
+    if(slot<0 || slot>=SESSIONS || !sessions[slot])return;
+    Session *s=sessions[slot];
+    sessions[slot]=NULL;
+    if(cur==s)cur=NULL;
+    atomic_store(&s->closed,1);
+    if(!atomic_exchange(&s->pending,1) && !start_task(release,s))release(s);
+}
+static TASK send_cancel(void *data){
+    Session *s=data;
+    char reason[256];
+    void *token=atomic_exchange(&s->pg_cancel,NULL);
+    if(token){PQcancel(token,reason,sizeof reason);PQfreeCancel(token);}
+    atomic_store(&s->cancelling,0);
+    return 0;
+}
+// Returns zero when this kind of connection cannot stop a query midway.
+int32_t bq_cancel(void){
+    if(!atomic_load(&busy) || opening || my)return 0;
+    if(atomic_exchange(&cur->cancelling,1))return 1;
+    atomic_store(&cur->cancelled,1);
+    if(db)sqlite3_interrupt(db);
+    else if(pg && start_task(send_cancel,cur))return 1;
+    else if(active.process)kill_bridge(&active);
+    atomic_store(&cur->cancelling,0);
+    return 1;
 }
 int32_t bq_ready(void){return !atomic_load(&busy);}
 uint64_t bq_info(int32_t k){return k==0?width:k==1?height:k==3?has_more:elapsed;}
@@ -285,10 +346,15 @@ uint64_t bq_read(uint64_t i,char *dest,size_t n){
     if(len<=n)memcpy(dest,s,len);
     return len;
 }
+uint64_t bq_type(uint64_t i,char *dest,size_t n){
+    size_t len=i<TYPED?strlen(cur->types[i]):0;
+    if(len<=n)memcpy(dest,i<TYPED?cur->types[i]:"",len);
+    return len;
+}
 void bq_demo(void){
     width=height=used=0;error[0]=0;engine=1;opening=1;
     strcpy(sql,"SELECT * FROM projects LIMIT 101");
-    worker(NULL);
+    worker(cur);
 }
 
 #include "native/runtime.h"

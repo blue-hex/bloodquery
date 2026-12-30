@@ -1,22 +1,17 @@
 namespace bloodquery
 
-fn page_start(s:State) -> u64 {
-    if s.mode!=0 { std.num.min(s.grid.rows.len(),s.page*100) } else { 0 }
-}
-fn page_end(s:State) -> u64 {
-    std.num.min(s.grid.rows.len(),page_start(s)+100)
-}
+fn width_at(s:State,j:u64) -> f32 { s.grid.widths.get_cloned(j) ?? 144.0 }
 fn grid_width(s:State) -> f32 {
-    let w:f32=42.0
-    for name in s.grid.names { w+=col_width(name) }
+    let w:f32=0.0
+    for j in 0..s.grid.names.len() { w+=width_at(s,j) }
     w
 }
 fn bound(x:f32,limit:f32) -> f32 {
     if x<0.0 || limit<=0.0 { 0.0 } else if x>limit { limit } else { x }
 }
 fn vertical_limit(s:State,n:u64) -> f32 {
-    let rows=page_end(s)-page_start(s)
-    if rows>n { (rows-n).to_f32()*24.0 } else { 0.0 }
+    let rows=s.grid.rows.len()
+    if rows>n { (rows-n).to_f32()*ROW } else { 0.0 }
 }
 fn pan_grid(mut s:State,dx:f32,dy:f32,w:f32,n:u64) {
     let limit=grid_width(s)-w
@@ -39,42 +34,42 @@ fn drag_grid(mut s:State,horizontal:bool,ev:ui.DragEvent,limit:f32,thumb:f32) {
     let offset=bound((point-s.drag_offset)*limit/range,limit)
     if horizontal { s.horizontal=offset } else { s.vertical=offset }
 }
-fn shift_column(mut s:State,next:bool,w:f32) {
-    let limit=grid_width(s)-w
-    s.horizontal=bound(s.horizontal,limit)
+fn move_column(mut s:State,next:bool,w:f32) {
+    let n=s.grid.names.len()
+    let j=s.col
+    loop {
+        if next { j+=1 } else { if j==0 { return }; j-=1 }
+        if j>=n { return }
+        if width_at(s,j)>0.0 { break }
+    }
+    s.col=j
     let x:f32=0.0
-    for col in s.grid.names {
-        let end=x+col_width(col)
-        if end>s.horizontal || (!next && end==s.horizontal) {
-            s.horizontal=if next { bound(end,limit) } else { x }
-            return
-        }
-        x=end
-    }
-    if !next { s.horizontal=0.0 }
+    for i in 0..j { x+=width_at(s,i) }
+    let limit=grid_width(s)-w
+    if x<s.horizontal { s.horizontal=x }
+    if x+width_at(s,j)>s.horizontal+w { s.horizontal=bound(x+width_at(s,j)-w,limit) }
 }
-// Return true when the next record must be fetched from the database.
+fn widen(mut s:State,j:u64,ev:ui.DragEvent) {
+    if j>=s.grid.widths.len() || ev.kind is .Cancel { return }
+    if ev.kind is .Start { s.drag_offset=s.grid.widths[j]-ev.x; return }
+    s.grid.widths[j]=std.num.max<f32>(56.0,std.num.min<f32>(ev.x+s.drag_offset,900.0))
+}
 fn move_selection(mut s:State,next:bool,n:u64) -> bool {
-    let start=page_start(s)
-    let end=page_end(s)
-    if end<=start { return false }
+    let end=s.grid.rows.len()
+    if end==0 { return false }
     if next && s.selected+1>=end {
-        if s.mode==0 { return s.grid.more }
-        if end>=s.grid.rows.len() { return false }
-        s.page+=1; s.selected=end; s.vertical=0.0
-        return false
+        return s.mode==0 && s.grid.more
     }
-    if !next && s.selected<=start {
-        if s.page==0 { return false }
-        if s.mode==0 { s.land_last=true; return true }
-        s.page-=1; s.selected=start-1; s.vertical=vertical_limit(s,n)
-        return false
+    if !next && s.selected==0 {
+        if s.page==0 || s.mode!=0 { return false }
+        s.land_last=true
+        return true
     }
     if next { s.selected+=1 } else { s.selected-=1 }
-    let row=s.selected-start
+    let row=s.selected
     s.vertical=bound(s.vertical,vertical_limit(s,n))
-    let top=(s.vertical/24.0).to_u64()
-    if row<top { s.vertical=row.to_f32()*24.0 }
-    if row>=top+n { s.vertical=(row+1-n).to_f32()*24.0 }
+    let top=(s.vertical/ROW).to_u64()
+    if row<top { s.vertical=row.to_f32()*ROW }
+    if row>=top+n { s.vertical=(row+1-n).to_f32()*ROW }
     false
 }

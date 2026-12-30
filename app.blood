@@ -1,0 +1,766 @@
+namespace bloodquery
+
+const PROBE: i32 = 31
+const MAX_OPEN: u64 = 30
+// Kinds of popup menu.
+const CELL: u64 = 1
+const EDITOR: u64 = 2
+const COLUMNS: u64 = 3
+const ROWS: u64 = 18
+const NAME: u64 = 4
+const RULE_FIELD: u64 = 5
+const RULE_OP: u64 = 6
+const CHART_KIND: u64 = 7
+const CHART_X: u64 = 8
+const CHART_Y: u64 = 9
+const SCHEMA: u64 = 10
+const LINK: u64 = 11
+const ITEM: u64 = 12
+const DB: u64 = 13
+const OPEN_DBS: u64 = 14
+const SAVED: u64 = 15
+const UPDATES: u64 = 16
+const RAIL_LIST: u64 = 17
+
+struct Popup { kind: u64 = 0, arg: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, text: str = "" }
+struct Form {
+    on: bool = false
+    link: Link = Link {}
+    secret: str = ""
+    // The keychain entry is only touched when the secret was typed or pasted here.
+    touched: bool = false
+    // The server the secret was entered for. It is never sent to another one.
+    home: Option<str> = .None
+    show: bool = false
+    url: str = ""
+    find: str = ""
+    note: str = ""
+    good: bool = false
+    testing: bool = false
+}
+struct Jumper { on: bool = false, text: str = "", at: u64 = 0 }
+const GRIP_MOVE: u32 = 99
+struct App {
+    grip: bool = false,
+    dbs: Vec<State> = []
+    at: u64 = 0
+    home: bool = true
+    links: Vec<Link> = []
+    light: bool = true
+    side: bool = true
+    info: bool = false
+    updates: bool = true
+    // The release the user chose to pass over.
+    skip: str = ""
+    update: Update = Update {}
+    find: str = ""
+    // 0 all, 1 environment, 2 folder.
+    group: u64 = 0
+    group_name: str = ""
+    form: Form = Form {}
+    jump: Jumper = Jumper {}
+    menu: Popup = Popup {}
+    probe: State = State { slot:31 }
+    removing: Option<u64> = .None
+    problem: str = ""
+    host: u64 = 0
+    art: Vec<ui.ImageId> = []
+    // Secrets stay here for the session where there is no keychain.
+    secrets: Vec<Pair> = []
+    saving: bool = true
+    clip: str = ""
+    now: i64 = 0
+}
+fn demo_link() -> Link { Link { id:"demo",name:"Demo",engine:1,env:1 } }
+fn work_id() -> ui.Id { ui.Id.root().child("app").child("base").child("main").child("work") }
+fn editor_id() -> ui.Id { work_id().child("editor") }
+fn entry_id() -> ui.Id { work_id().child("records").child("viewport").child("body").child("edit").child("line").child("entry") }
+fn jump_id() -> ui.Id { ui.Id.root().child("app").child("jump").child("card").child("ask").child("field") }
+fn name_id() -> ui.Id { ui.Id.root().child("app").child("menu").child("down").child("across").child("card").child("name") }
+fn find_id() -> ui.Id { ui.Id.root().child("app").child("base").child("main").child("side").child("find").child("field") }
+
+fn link_index(a:App,id:str) -> Option<u64> {
+    for i in 0..a.links.len() { if a.links[i].id==id { return .Some(i) } }
+    .None
+}
+fn open_index(a:App,id:str) -> Option<u64> {
+    for i in 0..a.dbs.len() { if a.dbs[i].link.id==id { return .Some(i) } }
+    .None
+}
+fn free_slot(a:App) -> i32 {
+    for n in 0i32..UPDATE_SLOT {
+        let used=false
+        for d in a.dbs { if d.slot==n { used=true } }
+        if !used { return n }
+    }
+    -1
+}
+fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns/1000000000 }
+
+fn save(mut a:App) needs { std.sys.Env,std.sys.Fs } {
+    if !a.saving { return }
+    let s=Store { theme:if a.light { 1 } else { 2 },side:a.side,info:a.info,updates:a.updates,skip:a.skip.clone() }
+    for l in a.links { s.links.push(l.clone()) }
+    if !write_store(s) { a.problem="Could not save to ${home()}. Check that the folder is writable." }
+}
+fn keep_secret(mut a:App,id:str,secret:str) needs { ui.desktop.CredentialHost } {
+    for i in 0..a.secrets.len() { if a.secrets[i].key==id { a.secrets[i].value=secret.clone(); let _=write_secret(id,secret); return } }
+    a.secrets.push(Pair { key:id.clone(),value:secret.clone() })
+    let _=write_secret(id,secret)
+}
+fn find_secret(mut a:App,l:Link) -> str needs { ui.desktop.CredentialHost } {
+    if secret_key(l.engine).is_empty() { return "" }
+    for p in a.secrets { if p.key==l.id { return p.value.clone() } }
+    let found=read_secret(l.id)
+    a.secrets.push(Pair { key:l.id.clone(),value:found.clone() })
+    move found
+}
+
+// Runs one database's work with its own connection selected, then settles what it asked of the window.
+fn pass(mut a:App,i:u64,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.WindowHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    if i>=a.dbs.len() { return }
+    let dirty=false
+    let copied:Option<str> = .None
+    let paste=false
+    let slot=a.dbs[i].slot
+    let _=Driver.select(slot)
+    a.dbs[i].now=seconds()
+    update(mut a.dbs[i],move msg,mut cmds)
+    lay_out(mut a.dbs[i])
+    dirty=a.dbs[i].dirty
+    a.dbs[i].dirty=false
+    copied=std.mem.replace(mut a.dbs[i].copied,.None)
+    paste=a.dbs[i].paste
+    a.dbs[i].paste=false
+    if dirty {
+        let l=a.dbs[i].link.clone()
+        if link_index(a,l.id) is .Some(j) { a.links[j]=move l; save(mut a) }
+    }
+    if copied is .Some(x) { write_clip(mut a,x) }
+    if paste {
+        let x=read_clip(a)
+        if !x.is_empty() { update(mut a.dbs[i],.Editor(.Type(move x),20,0),mut cmds) }
+    }
+}
+fn write_clip(mut a:App,x:str) needs { ui.WindowHost } {
+    if a.host==0 { a.clip=x.clone() } else { let _=ui.engine.host_clipboard_write(a.host,x) }
+}
+fn read_clip(a:App) -> str needs { ui.WindowHost } {
+    if a.host==0 { return a.clip.clone() }
+    let x:Option<str> = ui.engine.host_clipboard_read(a.host)
+    x ?? ""
+}
+
+fn open_link(mut a:App,i:u64,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env } {
+    if i>=a.links.len() { return }
+    let l=a.links[i].clone()
+    if open_index(a,l.id) is .Some(j) { a.at=j; a.home=false; a.form.on=false; return }
+    let slot=free_slot(a)
+    if slot<0 || a.dbs.len()>=MAX_OPEN { a.problem="Close a database before opening another."; return }
+    let secret=find_secret(mut a,l)
+    let s=State { slot:slot,light:a.light,tables:[],views:[],keys:[],primary_keys:[],sql:"",table:"",mode:3,now:seconds() }
+    s.address=address(l,secret)
+    s.database=if l.engine==8 || l.engine==9 { value_of(l,"database") } else { l.name.clone() }
+    s.engine=if l.engine==1 { 6 } else { l.engine }
+    s.link=move l
+    let _=Driver.select(slot)
+    let mode=driver_mode(s.link,false)
+    connect(mut s,mut cmds,mode)
+    a.dbs.push(move s)
+    a.at=a.dbs.len()-1
+    a.home=false
+    a.form.on=false
+}
+fn close_db(mut a:App,i:u64) needs { Driver } {
+    if i>=a.dbs.len() { return }
+    let s=a.dbs.remove(i) ?? State {}
+    let _=Driver.select(s.slot)
+    if s.pending!=0 { let _=Driver.cancel() }
+    Driver.drop(s.slot)
+    if a.at>i || (a.at>0 && a.at>=a.dbs.len()) { a.at-=1 }
+    if a.dbs.is_empty() { a.home=true }
+    else { let _=Driver.select(a.dbs[a.at].slot) }
+}
+fn has_draft(a:App,i:u64) -> bool {
+    if i>=a.dbs.len() { return false }
+    if a.dbs[i].draft.active { return true }
+    for t in a.dbs[i].tabs { if t.draft.active { return true } }
+    false
+}
+
+// ---- Connection form
+fn begin_form(mut a:App,move l:Link,move secret:str) {
+    let url=if value_of(l,"host").is_empty() { "" } else { write_url(l,secret) }
+    let home:Option<str>=if secret.is_empty() { .None } else { .Some(host_of(l,secret)) }
+    a.form=Form { on:true,link:move l,secret:move secret,url:move url,home:move home }
+    a.home=true
+}
+// Notes which server a newly entered secret is for. One entered before the server waits for it:
+// see follow_server.
+fn settle_secret(mut a:App) {
+    let at=host_of(a.form.link,a.form.secret)
+    a.form.home=if a.form.secret.is_empty() || at.is_empty() { .None } else { .Some(move at) }
+}
+// A secret still waiting takes the server that is there, once something else is used or changed.
+fn bind_secret(mut a:App) { if a.form.home.is_none() { settle_secret(mut a) } }
+// After an edit to the address: a waiting secret takes the first complete server. While that is
+// being typed it only grows. A pasted one is complete, and so is one that is then changed.
+fn follow_server(mut a:App,was:str,done:bool,typed:bool) {
+    if a.form.home.is_some() || a.form.secret.is_empty() { return }
+    let at=host_of(a.form.link,a.form.secret)
+    if at==was { return }
+    if was.is_empty() || at.starts_with(was) { if !typed { settle_secret(mut a) }; return }
+    if done || !typed { a.form.home=.Some(was.clone()) }
+}
+fn drop_secret(mut a:App) {
+    let old=a.form.secret.clone()
+    a.form.secret=""
+    // A whole address keeps everything but its password.
+    if readable(secret_key(a.form.link.engine)) {
+        if private_part(old) is .Some(p) {
+            let from=if url_password(old).is_some() { p.0-1 } else { p.0 }
+            // An ODBC password in braces goes with both of them.
+            let to=if p.0<p.1 && old.byte(p.0)==123 && p.1<old.len() && old.byte(p.1)==125 { p.1+1 } else { p.1 }
+            a.form.secret="${old[0..from]}${old[to..old.len()]}"
+        }
+    }
+    a.form.touched=true; a.form.home=.None
+    if !a.form.url.is_empty() { a.form.url=write_url(a.form.link,a.form.secret) }
+}
+// Whether the address now points somewhere the secret was not entered for. The secret goes, and
+// whoever pressed the button decides what to do without it.
+fn secret_astray(mut a:App) -> bool {
+    if a.form.secret.is_empty() { return false }
+    let at=host_of(a.form.link,a.form.secret)
+    let home=a.form.home ?? at
+    let private=!readable(secret_key(a.form.link.engine)) || !private_text(a.form.secret).is_empty()
+    if home==at || !private {
+        // No host means this computer. No URL means it goes nowhere yet.
+        let nowhere=at.is_empty() && !pg_wire(a.form.link.engine) && a.form.link.engine!=8 && a.form.link.engine!=9
+        a.form.home=if nowhere { .None } else { .Some(move at) }
+        return false
+    }
+    drop_secret(mut a)
+    let name="password"
+    for i in inputs(a.form.link.engine) { if i.secret && !readable(i.key) { name=if i.key=="api_key" { "API key" } else { std.text.ascii_lower_str(i.label) } } }
+    a.form.note="The server changed, so the $name for the old one was cleared. Enter it again, or go on without it."
+    a.form.good=false
+    true
+}
+fn new_id() -> str needs { std.sys.Clock } { "c${std.sys.Clock.wall().ns}" }
+fn save_form(mut a:App,open:bool,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    let said=missing(a.form.link,a.form.secret)
+    if !said.is_empty() { a.form.note=move said; a.form.good=false; return }
+    if secret_astray(mut a) { return }
+    let l=a.form.link.clone()
+    if l.name.trim().is_empty() {
+        let place=place_of(l)
+        if index_of(place,"/",true) is .Some(k) { if l.engine==6 || l.engine==16 { place=place[k+1..place.len()].clone() } }
+        l.name=if place.is_empty() { engine_name(l.engine) } else { move place }
+    }
+    if l.id.is_empty() { l.id=new_id() }
+    if a.form.touched { keep_secret(mut a,l.id,a.form.secret) }
+    let id=l.id.clone()
+    if link_index(a,id) is .Some(i) {
+        // Work done while the form was open is not lost.
+        l.saved=a.links[i].saved.clone(); l.history=a.links[i].history.clone(); l.pins=a.links[i].pins.clone(); l.used=a.links[i].used
+        a.links[i]=move l
+    } else { a.links.push(move l) }
+    save(mut a)
+    a.form=Form {}
+    if !open { return }
+    if open_index(a,id) is .Some(j) { close_db(mut a,j) }
+    if link_index(a,id) is .Some(i) { open_link(mut a,i,mut cmds) }
+}
+// Bullets stand for the characters already typed.
+fn bullets(n:u64) -> str { "•".repeat(n) }
+fn count_chars(x:str) -> u64 {
+    let n:u64=0
+    for i in 0..x.len() { if x.byte(i)&0xc0!=0x80 { n+=1 } }
+    n
+}
+fn char_at(x:str,n:u64) -> u64 {
+    let seen:u64=0
+    for i in 0..x.len() {
+        if x.byte(i)&0xc0!=0x80 { if seen==n { return i }; seen+=1 }
+    }
+    x.len()
+}
+fn unmask(old:str,shown:str) -> str {
+    let dot="•"
+    let a:u64=0
+    let b=shown.len()
+    let before:u64=0
+    let after:u64=0
+    while shown[a..b].starts_with(dot) { a+=dot.len(); before+=1 }
+    while shown[a..b].ends_with(dot) { b-=dot.len(); after+=1 }
+    let n=count_chars(old)
+    "${old[0..char_at(old,std.num.min(before,n))]}${shown[a..b]}${old[char_at(old,n-std.num.min(after,n))..old.len()]}"
+}
+
+// ---- Jump to anything
+struct Place { kind: u64, db: u64, ix: u64, label: str, note: str = "" }
+fn rank(name:str,q:str) -> u64 {
+    if q.is_empty() { return 1 }
+    let x=std.text.ascii_lower_str(name)
+    if x==q { 3 } else if x.starts_with(q) { 2 } else if x.contains(q) { 1 } else { 0 }
+}
+// kind: 0 table, 1 saved query, 2 open database, 3 saved connection.
+fn places(a:App) -> Vec<Place> {
+    let q=std.text.ascii_lower_str(a.jump.text.trim())
+    let out:Vec<Place>=[]
+    let order:Vec<u64>=[]
+    if a.at<a.dbs.len() { order.push(a.at) }
+    for i in 0..a.dbs.len() { if i!=a.at { order.push(i) } }
+    if q.is_empty() {
+        for i in order { out.push(Place { kind:2,db:i,ix:i,label:a.dbs[i].link.name.clone(),note:if i<9 { "⌘${i+1}" } else { "" } }) }
+    }
+    for i in order {
+        let d=a.dbs[i]
+        if d.status!=1 { continue }
+        let taken:u64=0
+        for level in [3u64,2,1] {
+            for j in 0..d.tables.len() {
+                if taken>=(if q.is_empty() { 6 } else { 8 }) { break }
+                if rank(d.tables[j],q)!=level { continue }
+                let n=size_of(d,j)
+                out.push(Place { kind:0,db:i,ix:j,label:d.tables[j].clone(),note:if n.is_empty() { if d.views.get_cloned(j) ?? false { "View" } else { "Table" } } else { "$n rows" } })
+                taken+=1
+            }
+        }
+        for j in 0..d.link.saved.len() {
+            if rank(d.link.saved[j].name,q)>0 && !q.is_empty() { out.push(Place { kind:1,db:i,ix:j,label:d.link.saved[j].name.clone(),note:"Saved query" }) }
+        }
+        if out.len()>40 { break }
+    }
+    for i in 0..a.links.len() {
+        let l=a.links[i]
+        if open_index(a,l.id) is .Some(j) {
+            if !q.is_empty() && rank(l.name,q)>0 { out.push(Place { kind:2,db:j,ix:j,label:l.name.clone(),note:"Open now" }) }
+        } else if rank(l.name,q)>0 || rank(engine_name(l.engine),q)>0 { out.push(Place { kind:3,db:0,ix:i,label:l.name.clone(),note:"Connect" }) }
+    }
+    move out
+}
+
+// Focus moves once the field it is for has been drawn.
+fn aim(mut cmds:ui.Cmds<Msg>,id:ui.Id) { cmds.after(std.time.millis(1),.Aim(id)) }
+
+// ---- Messages
+fn front(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.WindowHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    if a.home { return }
+    let i=a.at
+    pass(mut a,i,move msg,mut cmds)
+}
+fn go(mut a:App,i:u64) needs { Driver } {
+    if i>=a.dbs.len() { return }
+    a.at=i; a.home=false; a.form.on=false
+    let _=Driver.select(a.dbs[i].slot)
+}
+fn jump_to(mut a:App,k:u64,fresh:bool,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.WindowHost,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    let list=places(a)
+    if k>=list.len() { return }
+    let kind=list[k].kind
+    let db=list[k].db
+    let ix=list[k].ix
+    a.jump=Jumper {}
+    if kind==3 { open_link(mut a,ix,mut cmds); return }
+    go(mut a,db)
+    if kind==0 { front(mut a,if fresh { .TableTab(ix) } else { .Table(ix) },mut cmds) }
+    if kind==1 { front(mut a,.Reuse(ix),mut cmds) }
+}
+fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    if msg is .Poll(slot) {
+        if slot==PROBE { test_result(mut a,mut cmds); return }
+        if slot==UPDATE_SLOT {
+            update_result(mut a,mut cmds)
+            if a.at<a.dbs.len() { let _=Driver.select(a.dbs[a.at].slot) }
+            return
+        }
+        for i in 0..a.dbs.len() { if a.dbs[i].slot==slot { pass(mut a,i,.Poll(slot),mut cmds); break } }
+        if a.at<a.dbs.len() { let _=Driver.select(a.dbs[a.at].slot) }
+        return
+    }
+    if msg is .Nothing { return }
+    if msg is .Aim(id) { cmds.focus(id); return }
+    a.now=seconds()
+    if a.menu.kind!=0 && !(msg is .Menu(_,_,_,_) | .NameQuery(_) | .HideCol(_) | .ShowCols) {
+        let was=std.mem.replace(mut a.menu,Popup {})
+        if msg is .CloseMenu { return }
+        if msg is .Save(_) { front(mut a,.Save(was.text.clone()),mut cmds); return }
+    }
+    if a.removing is .Some(i) {
+        if msg is .RemoveSure(yes) {
+            a.removing=.None
+            if !yes || i>=a.links.len() { return }
+            let id=a.links[i].id.clone()
+            if open_index(a,id) is .Some(j) { close_db(mut a,j) }
+            let _=a.links.remove(i) ?? Link {}
+            keep_secret(mut a,id,"")
+            save(mut a)
+        }
+        return
+    }
+    a.problem=""
+    match move msg {
+        .Theme => {
+            a.light = !a.light
+            for i in 0..a.dbs.len() { a.dbs[i].light=a.light }
+            if a.host!=0 { let _=ui.WindowHost.set_theme(a.host,if a.light { 1 } else { 0 }) }
+            save(mut a)
+        }
+        .Sidebar => { a.side = !a.side; save(mut a) }
+        .Inspector => { a.info = !a.info; save(mut a) }
+        .FullScreen => cmds.fullscreen()
+        .CheckUpdates(asked) => {
+            look_for_updates(mut a,asked,mut cmds)
+            if a.at<a.dbs.len() { let _=Driver.select(a.dbs[a.at].slot) }
+        }
+        .InstallUpdate => {
+            install_update(mut a,mut cmds)
+            if a.at<a.dbs.len() { let _=Driver.select(a.dbs[a.at].slot) }
+        }
+        .LaterUpdate => {
+            if a.update.state==2 { a.skip=a.update.version.clone(); save(mut a) }
+            if a.update.state!=4 { Driver.drop(UPDATE_SLOT) }
+            if a.at<a.dbs.len() { let _=Driver.select(a.dbs[a.at].slot) }
+            a.update=Update {}
+        }
+        .Restart => { if Driver.relaunch()!=0 { cmds.quit() } else { a.problem="Quit and open BloodQuery again to finish." } }
+        .ReleasePage => open_page(mut a)
+        .AutoUpdates => { a.updates = !a.updates; save(mut a) }
+        // The empty part of the top bar acts as the title bar: press and move drags the
+        // window, a double click fills the screen or goes back.
+        .Grip(clicks) => {
+            if clicks==GRIP_MOVE { if a.grip { a.grip=false; let _=Driver.drag_window() } }
+            else if clicks==2 { a.grip=false; let _=Driver.zoom_window() }
+            else { a.grip=clicks==1 }
+        }
+        .Home => { a.home=true; a.form.on=false }
+        .Go(i) => go(mut a,i)
+        .NextDb(next) => {
+            let n=a.dbs.len()
+            if n>0 { go(mut a,if a.home { if next { 0 } else { n-1 } } else if next { (a.at+1)%n } else { (a.at+n-1)%n }) }
+        }
+        .CloseDb(i) => {
+            if has_draft(a,i) { go(mut a,i); a.problem="Save or discard the pending edit first."; return }
+            close_db(mut a,i)
+        }
+        .CloseFront => {
+            if a.jump.on { a.jump=Jumper {}; return }
+            if a.home { if a.form.on { a.form.on=false } else { cmds.quit() }; return }
+            if a.dbs[a.at].draft.active { front(mut a,.Nothing,mut cmds); a.problem="Save or discard the pending edit first."; return }
+            // The last tab takes the database with it.
+            if a.dbs[a.at].tabs.len()<2 || a.dbs[a.at].status!=1 { let i=a.at; close_db(mut a,i) }
+            else { let t=a.dbs[a.at].tab; front(mut a,.CloseTab(t),mut cmds) }
+        }
+        .OpenLink(i) => open_link(mut a,i,mut cmds)
+        .Demo => {
+            if link_index(a,"demo").is_none() { a.links.push(demo_link()) }
+            if link_index(a,"demo") is .Some(i) { open_link(mut a,i,mut cmds) }
+        }
+        .Find(x) => a.find=move x
+        .Group(kind,name) => { a.group=kind; a.group_name=move name }
+        .NewLink => { a.jump=Jumper {}; begin_form(mut a,Link {},"") }
+        // From the front page: open the database, then the query beside its first table.
+        .Rerun(i,j) => {
+            if i>=a.links.len() || j>=a.links[i].history.len() { return }
+            let q=a.links[i].history[j].sql.clone()
+            open_link(mut a,i,mut cmds)
+            if a.home || a.at>=a.dbs.len() { return }
+            let at=a.at
+            if a.dbs[at].status==1 { open_query(mut a.dbs[at],move q) } else { a.dbs[at].next_sql=move q }
+        }
+        .EditLink(i) => {
+            if i>=a.links.len() || a.links[i].engine==1 { return }
+            let l=a.links[i].clone()
+            let secret=find_secret(mut a,l)
+            begin_form(mut a,move l,move secret)
+        }
+        .CopyLink(i) => {
+            if i>=a.links.len() { return }
+            let l=a.links[i].clone()
+            let secret=find_secret(mut a,l)
+            l.id=""; l.name="${l.name} copy"; l.saved=[]; l.history=[]; l.pins=[]; l.used=0
+            begin_form(mut a,move l,move secret)
+            a.form.touched=true
+        }
+        .RemoveLink(i) => if i<a.links.len() { a.removing=.Some(i) }
+        .RemoveSure(_) => {}
+        .PickEngine(code) => {
+            if code==a.form.link.engine { return }
+            bind_secret(mut a)
+            // Fields with the same meaning carry over.
+            let old=a.form.link.clone()
+            a.form.link.engine=code
+            a.form.link.values=[]
+            for i in inputs(code) {
+                let x=value_of(old,i.key)
+                if x.is_empty() && i.key=="dbname" { x=value_of(old,"database") }
+                if x.is_empty() && i.key=="database" { x=value_of(old,"dbname") }
+                if !x.is_empty() { put_value(mut a.form.link,i.key,move x) }
+            }
+            a.form.note=""; a.form.url=if a.form.url.is_empty() { "" } else { write_url(a.form.link,a.form.secret) }
+        }
+        .FindEngine(x) => a.form.find=move x
+        .FormText(key,x) => {
+            a.form.note=""
+            let was=host_of(a.form.link,a.form.secret)
+            let done=host_done(a.form.link,a.form.secret)
+            if key!="url" && key!="host" && !readable(key) { bind_secret(mut a) }
+            if key=="name" { a.form.link.name=move x }
+            else if key=="folder" { a.form.link.folder=move x }
+            else {
+            if key==secret_key(a.form.link.engine) {
+                let masked=x.contains("•")
+                let old=a.form.secret.clone()
+                a.form.secret=if a.form.show { move x } else if readable(key) { show_password(old,x) } else { unmask(old,x) }
+                a.form.touched=true
+                // Bullets are still the old one, for the old server. So is one that shows and is corrected.
+                let before=if readable(key) { private_text(old) } else { old.clone() }
+                let after=if readable(key) { private_text(a.form.secret) } else { a.form.secret.clone() }
+                if before.is_empty() || (if a.form.show { !one_key(before,after) } else { !masked }) { settle_secret(mut a) }
+                else if readable(key) { follow_server(mut a,was,done,one_key(old,a.form.secret)) }
+            }
+            else if key=="url" && (a.form.link.engine==25 && url_password(x) is .Some(_) || x.contains("?authToken=")) {
+                // A password inside the address goes to the keychain, not to the saved link.
+                let secret=""
+                if read_url(mut a.form.link,mut secret,x) { a.form.secret=move secret; a.form.touched=true; settle_secret(mut a) }
+            }
+            else {
+                // Another address in one go is another connection. Typing is checked when it is used.
+                let typed=one_key(value_of(a.form.link,key),x)
+                let pasted=key=="url" && x.contains("://") && !typed
+                put_value(mut a.form.link,key,move x)
+                if key=="url" || key=="host" { follow_server(mut a,was,done,typed) }
+                let at=host_of(a.form.link,"")
+                let home=a.form.home.clone() ?? at.clone()
+                if pasted && !at.is_empty() && !a.form.secret.is_empty() && at!=home { drop_secret(mut a) }
+            }
+            // The address above follows the fields.
+            if !a.form.url.is_empty() { a.form.url=write_url(a.form.link,a.form.secret) }
+            }
+        }
+        .FormUrl(x) => {
+            a.form.note=""
+            let old=a.form.link.clone()
+            // A name taken from the last address follows the new one.
+            let was=if value_of(old,"dbname").is_empty() { value_of(old,"database") } else { value_of(old,"dbname") }
+            if a.form.link.name==was { a.form.link.name="" }
+            let masked=x.contains("•")
+            let secret=a.form.secret.clone()
+            let was=host_of(old,secret)
+            let done=host_done(old,secret)
+            let typed=one_key(a.form.url,x)
+            let shown=paste_url(mut a.form.link,mut secret,x)
+            if shown is .Some(text) {
+                a.form.url=move text; a.form.secret=move secret; a.form.touched=true
+                if masked { follow_server(mut a,was,done,typed) } else { settle_secret(mut a) }
+            }
+            else { a.form.link=move old; a.form.url=move x }
+        }
+        .FormEnv(env) => { bind_secret(mut a); a.form.link.env=env; if env==3 { a.form.link.guard=true } }
+        .FormGuard => { bind_secret(mut a); a.form.link.guard = !a.form.link.guard }
+        .FormShow => { bind_secret(mut a); a.form.show = !a.form.show }
+        .FormFile(fresh) => {
+            let picked=if fresh { choose_new("database.sqlite") } else { choose_file() }
+            if picked is .Some(p) { put_value(mut a.form.link,"file",p.clone()); a.form.note="" }
+        }
+        .CloseForm => a.form=Form {}
+        .TestLink => begin_test(mut a,mut cmds)
+        .SaveLink(open) => save_form(mut a,open,mut cmds)
+        .Jump(on) => { a.jump=Jumper { on:on }; if on { aim(mut cmds,jump_id()) } }
+        .JumpText(x) => { a.jump.text=move x; a.jump.at=0 }
+        .JumpMove(next) => {
+            let n=places(a).len()
+            if n>0 { a.jump.at=if next { (a.jump.at+1)%n } else { (a.jump.at+n-1)%n } }
+        }
+        .JumpGo(i) => jump_to(mut a,i,false,mut cmds)
+        .JumpEnter => { let i=a.jump.at; jump_to(mut a,i,false,mut cmds) }
+        .JumpFresh => { let i=a.jump.at; jump_to(mut a,i,true,mut cmds) }
+        .Menu(kind,arg,x,y) => {
+            a.menu=Popup { kind:kind,arg:arg,x:x,y:y }
+            if a.home || a.at>=a.dbs.len() { return }
+            if kind==CELL {
+                let w=std.num.max(a.dbs[a.at].grid.names.len(),1)
+                front(mut a,.Pick(arg/w,arg%w),mut cmds)
+            }
+            if kind==SCHEMA { front(mut a,.Databases,mut cmds) }
+            if kind==NAME { a.menu.text=a.dbs[a.at].title.clone(); aim(mut cmds,name_id()) }
+        }
+        .CloseMenu => {}
+        .NameQuery(x) => a.menu.text=move x
+        .Paste => { a.dbs[a.at].paste=true; front(mut a,.Nothing,mut cmds) }
+        .Browse => {
+            if a.home { return }
+            let picked=choose_new("${if a.dbs[a.at].table.is_empty() { "result" } else { a.dbs[a.at].table.clone() }}.${extension(a.dbs[a.at].output.format)}")
+            if picked is .Some(p) { front(mut a,.Path(p.clone()),mut cmds) }
+        }
+        .NewQuery => { front(mut a,.NewQuery,mut cmds); aim(mut cmds,editor_id()) }
+        .StartCell(r,c,_) => front(mut a,.StartCell(r,c,entry_id()),mut cmds)
+        other => front(mut a,move other,mut cmds)
+    }
+}
+fn choose_file() -> Option<str> needs { ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } {
+        let files=ui.desktop.open_files(ui.desktop.OpenFileOptions {}) ?? .None
+        if files is .Some(list) { return list.get_cloned(0) }
+        .None
+    }
+}
+fn choose_new(name:str) -> Option<str> needs { ui.desktop.DesktopSys } {
+    provide { ui.desktop.Host.Live } {
+        ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name:.Some(name.clone()) }) ?? .None
+    }
+}
+
+// "Test connection" opens the database in a spare slot and closes it again.
+fn begin_test(mut a:App,mut cmds:ui.Cmds<Msg>) needs { Driver,std.sys.Env } {
+    if a.form.testing { return }
+    let said=missing(a.form.link,a.form.secret)
+    if !said.is_empty() { a.form.note=move said; a.form.good=false; return }
+    if secret_astray(mut a) { return }
+    let s=State { slot:PROBE,engine:a.form.link.engine }
+    s.address=address(a.form.link,a.form.secret)
+    let mode=a.form.link.engine
+    let _=Driver.select(PROBE)
+    connect(mut s,mut cmds,mode)
+    a.probe=move s
+    a.form.testing=true
+    a.form.note="Connecting…"
+    a.form.good=false
+}
+fn test_result(mut a:App,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if !a.form.testing && a.probe.pending==0 { return }
+    let _=Driver.select(PROBE)
+    if Driver.ready()==0 {
+        let pause:i64=if a.probe.waited<500 { 8 } else { 40 }
+        a.probe.waited+=pause.to_u64()
+        cmds.after(std.time.millis(pause),.Poll(PROBE))
+        return
+    }
+    let buf=Vec.filled<u8>(2048,0)
+    let failed=cell(0,mut buf)
+    let count=Driver.info(1)
+    let took=Driver.info(2)
+    a.probe.pending=0
+    Driver.drop(PROBE)
+    if a.at<a.dbs.len() { let _=Driver.select(a.dbs[a.at].slot) }
+    if !a.form.on || !a.form.testing { a.form.testing=false; return }
+    a.form.testing=false
+    a.form.good=failed.is_empty()
+    a.form.note=if failed.is_empty() { "Connected in ${duration(took)}. ${thousands(count)} ${if count==1 { "table" } else { "tables" }} found." } else { move failed }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host,ui.WindowHost,Driver,ui.desktop.DesktopSys } {
+        if std.os.args().contains("--driver-worker") { provide { Native } { return run_worker() } }
+        if std.os.target() is .MacOs { provide { ui.desktop.KeychainSys,ui.desktop.CredentialHost.Live } { start_app() } }
+        else { provide { ui.desktop.CredentialHost.Memory } { start_app() } }
+    }
+}
+fn start_app() -> u8 needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    let args=std.os.args()
+    let store=read_store()
+    let a=App { side:store.side,info:store.info,updates:store.updates,skip:store.skip.clone(),links:move store.links }
+    a.light=if args.contains("--light") { true } else if args.contains("--dark") { false }
+        else if store.theme==0 { Driver.prefers_dark()==0 } else { store.theme==1 }
+    a.now=seconds()
+    if link_index(a,"demo").is_none() { a.links.push(demo_link()) }
+    // Screenshots and smoke tests start on sample data and leave no trace.
+    if args.contains("--headless-render") || args.contains("--demo") { a.saving=false; a.links=[demo_link()]; preview(mut a) }
+    let sh=ui.Window.open(1360.0,840.0,"BloodQuery",if a.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark },
+        ui.SurfaceMode.Standard { tabbed:true,min_w_pt:880.0,min_h_pt:560.0 })
+    defer sh.close()
+    a.host=sh.host_handle()
+    if a.host!=0 { let _=ui.WindowHost.set_theme(a.host,if a.light { 1 } else { 0 }) }
+    let pixels=Vec.filled<u8>(128*128*4,0)
+    for i in 0..47 {
+        let ink:u32=0xffffff
+        for e in ENGINES { if e.logo>0 && i>0 && (i+1)/2==e.logo { ink=e.ink } }
+        let side=Driver.image(i,ink,mut pixels.items.slice_mut(0,128*128*4))
+        a.art.push(if side==0 { ui.ImageId.none() } else { sh.upload_image(pixels.view_of()[0..side*side*4],side,side) })
+    }
+    let scene=ui.Scene.new<Msg>(1360.0,840.0)
+    // A moment after the first frame, so opening the app never waits for the network.
+    if a.saving { scene.later.push(ui.engine.Later<Msg> { due_ns:0,msg:.CheckUpdates(false) }) }
+    run_window(mut sh,mut scene,mut a)
+    for d in a.dbs { Driver.drop(d.slot) }
+    0
+}
+fn run_window(mut sh:ui.Window,mut scene:ui.Scene<Msg>,mut a:App) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    sh.run_with(mut scene,mut a,16u64,draw,receive)
+}
+fn receive(mut a:App,move msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    handle(mut a,move msg,mut cmds)
+    move cmds
+}
+fn sample_links(now:i64) -> Vec<Link> {
+    let shop=Link { id:"s1",name:"Orchard store",engine:2,env:3,folder:"Orchard",used:now-1500 }
+    put_value(mut shop,"host","db.orchard.example"); put_value(mut shop,"port","5432")
+    shop.history=[Past { sql:"SELECT status, count(*) FROM orders GROUP BY status",at:now-1700,rows:5,ms:12.0,ok:true },Past { sql:"SELECT * FROM customers WHERE city = 'Pune' ORDER BY joined_at DESC",at:now-9000,rows:41,ms:8.0,ok:true }]
+    shop.saved=[Saved { name:"Unpaid orders",sql:"SELECT 1" },Saved { name:"Revenue by month",sql:"SELECT 1" }]
+    let stage=Link { id:"s2",name:"Orchard staging",engine:2,env:2,folder:"Orchard",used:now-90000 }
+    put_value(mut stage,"host","staging.orchard.example")
+    let cache=Link { id:"s3",name:"Session cache",engine:25,env:3,folder:"Orchard",used:now-200000 }
+    put_value(mut cache,"url","redis://cache.orchard.example:6379/0")
+    let blog=Link { id:"s4",name:"Blog",engine:8,env:1,used:now-400000 }
+    put_value(mut blog,"host","127.0.0.1"); put_value(mut blog,"port","3306")
+    blog.history=[Past { sql:"SELECT title, views FROM posts ORDER BY views DESC LIMIT 20",at:now-400000,rows:20,ms:4.0,ok:true }]
+    let events=Link { id:"s5",name:"Events",engine:19,env:1 }
+    put_value(mut events,"url","http://localhost:8123")
+    [move shop,move stage,move cache,move blog,move events,demo_link()]
+}
+// The sample database, loaded before the first frame. The flags pick a screen for screenshots.
+fn preview(mut a:App) needs { Driver,std.sys.Env } {
+    let args=std.os.args()
+    let _=Driver.select(0)
+    Driver.demo()
+    let s=State { light:a.light,link:demo_link(),grid:result(true),sql:"" }
+    sync_query(mut s)
+    let cmds=ui.Cmds.new<Msg>()
+    if args.contains("--edit-demo") { s.draft=Draft { active:true,row:0,col:1,value:"Atlas North" }; s.col=1 }
+    if args.contains("--query") {
+        s.link.saved=[Saved { name:"Projects by owner",sql:"" },Saved { name:"Recent activity",sql:"" }]
+        open_query(mut s,"SELECT\n    substr(updated_at, 1, 10) AS day,\n    count(*) AS projects,\n    count(DISTINCT owner) AS owners\nFROM projects\nWHERE status <> 'Draft'\nGROUP BY day\nORDER BY day DESC\nLIMIT 14","Projects per day")
+        s.chart.view=if args.contains("--chart") { 1 } else { 0 }
+        run_query(mut s,mut cmds,false)
+        while s.pending!=0 { if Driver.ready()!=0 { finish(mut s,mut cmds) } }
+    }
+    a.dbs.push(move s)
+    a.home=args.contains("--connections") || args.contains("--connect")
+    if args.contains("--connect") { a.form=Form { on:true } }
+    if args.contains("--pasted") {
+        a.home=true; a.form=Form { on:true }
+let secret=""
+        let shown=paste_url(mut a.form.link,mut secret,"postgresql://maya:orchard@db.orchard.example:5432/store?sslmode=require")
+        a.form.url=shown ?? ""; a.form.secret=move secret
+    }
+    if args.contains("--details") { a.info=true }
+    if args.contains("--history") {
+        a.dbs[0].pane=2
+        for q in ["SELECT status, count(*) FROM projects GROUP BY status","SELECT * FROM users WHERE id = 4","SELEC 1","SELECT * FROM jobs LIMIT 100"] { a.dbs[0].link.history.push(Past { sql:q.clone(),at:a.dbs[0].now-900,rows:4,ms:1.0,ok:q!="SELEC 1" }) }
+    }
+    if args.contains("--schema") { a.dbs[0].held=std.mem.replace(mut a.dbs[0].grid,Grid {}); a.dbs[0].mode=1 }
+    if args.contains("--fresh") { add_tab(mut a.dbs[0],Tab { mode:3,keep:true }) }
+    if args.contains("--zoomed") { a.dbs[0].er_zoom=1.6; a.dbs[0].er_x=-260.0 }
+    if args.contains("--wide") { a.dbs[0].wide=true }
+    if args.contains("--diagram") {
+        a.dbs[0].er_all=args.contains("--all")
+        a.dbs[0].tables=["customers","orders","order_items","products","suppliers","settings"]; a.dbs[0].views=[]; a.dbs[0].mode=4; point_at(mut a.dbs[0],"orders")
+        a.dbs[0].shape_read=true
+        a.dbs[0].relations=[Relation { table:"orders",column:"customer_id",to_table:"customers",to_column:"id" },Relation { table:"order_items",column:"order_id",to_table:"orders",to_column:"id" },
+            Relation { table:"order_items",column:"product_id",to_table:"products",to_column:"id" },Relation { table:"products",column:"supplier_id",to_table:"suppliers",to_column:"id" }]
+        for t in ["customers id bigint 1","customers name text 0","customers email text 0","customers city text 0","orders id bigint 1","orders customer_id bigint 0","orders status text 0","orders total numeric 0","orders placed_at timestamptz 0",
+            "order_items id bigint 1","order_items order_id bigint 0","order_items product_id bigint 0","order_items quantity integer 0","products id bigint 1","products supplier_id bigint 0","products name text 0","products price numeric 0",
+            "suppliers id bigint 1","suppliers name text 0","settings key text 1","settings value jsonb 0"] {
+            let p=t.clone().split(" ")
+            a.dbs[0].shape.push(Field { table:p[0].clone(),name:p[1].clone(),kind:p[2].clone(),key:p[3]=="1" })
+        }
+        lay_out(mut a.dbs[0])
+    }
+    if args.contains("--strip") { a.side=false }
+    if args.contains("--strip-list") { a.side=false; a.menu=Popup { kind:RAIL_LIST,arg:0,x:74.0,y:98.0 } }
+    if args.contains("--news") { a.update=Update { state:2,version:"0.2.0" } }
+    if args.contains("--sample") { a.links=sample_links(a.now) }
+    if args.contains("--switcher") { a.jump=Jumper { on:true,text:"pro" } }
+}

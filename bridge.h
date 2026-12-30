@@ -3,7 +3,7 @@
 // followed by UTF-8 strings. Response: width, height, bytes, NUL-separated cells.
 #ifdef _WIN32
 #include <io.h>
-typedef struct { HANDLE input,output,process; } Bridge;
+static void kill_bridge(Bridge *b){TerminateProcess(b->process,1);}
 static void stop_bridge(Bridge *b){
     if(!b->process)return;
     CloseHandle(b->input);CloseHandle(b->output);
@@ -50,7 +50,7 @@ done:
 #else
 extern char **environ;
 #endif
-typedef struct { int fd; pid_t process; } Bridge;
+static void kill_bridge(Bridge *b){kill(b->process,SIGKILL);}
 static void stop_bridge(Bridge *b){
     if(!b->process)return;
     close(b->fd);
@@ -114,7 +114,6 @@ static int transfer(Bridge *b,void *data,size_t len,int send_data){
     }
     return 1;
 }
-static Bridge active;
 static void exchange_grid(Bridge *b){
     uint32_t head[3]={engine,(uint32_t)strlen(address),(uint32_t)strlen(sql)};
     if(!transfer(b,head,sizeof head,1) || !transfer(b,address,head[1],1)
