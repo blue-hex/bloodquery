@@ -159,7 +159,8 @@ test "releases are ranked and matched to this system" {
 }
 test "the version in the app matches the package" {
     provide { std.sys.Host } {
-        let text=std.sys.Fs.read_text("package.blood")?
+        // The Windows build stages the package in a folder named app.
+        let text=std.sys.Fs.read_text("package.blood") ?? std.sys.Fs.read_text("app/package.blood")?
         assert text.contains("version: \"$VERSION\"")
     }
 }
