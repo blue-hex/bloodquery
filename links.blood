@@ -225,10 +225,72 @@ fn replace_url(mut l:Link,mut secret:str,raw:str) -> bool {
     secret=move found
     true
 }
+// Whether an edit could be a single key: one letter added, removed or put in place of another.
+fn one_key(old:str,new:str) -> bool {
+    let least=std.num.min(old.len(),new.len())
+    let head:u64=0
+    while head<least && old.byte(head)==new.byte(head) { head+=1 }
+    let tail:u64=0
+    while tail<least-head && old.byte(old.len()-1-tail)==new.byte(new.len()-1-tail) { tail+=1 }
+    letters(old,head,old.len()-tail)<=1 && letters(new,head,new.len()-tail)<=1
+}
+fn letters(x:str,from:u64,to:u64) -> u64 {
+    let n:u64=0
+    for i in from..to { if x.byte(i)<128 || x.byte(i)>=192 { n+=1 } }
+    n
+}
+// The settings of an ODBC connection string that say where it goes.
+const ODBC_PLACES: [str; 10] = ["server","servername","host","hostname","address","addr","data source","dsn","dbq","filedsn"]
+fn odbc_server(x:str) -> str {
+    let out=""
+    let braced=false
+    let from:u64=0
+    for i in 0..x.len()+1 {
+        let c=if i<x.len() { x.byte(i) } else { 59 }
+        // Only a value that starts with a brace is quoted by it.
+        if c==123 { if x[from..i].trim().ends_with("=") { braced=true } } else if c==125 { braced=false }
+        if i<x.len() && (c!=59 || braced) { continue }
+        let part=x[from..i].clone()
+        from=if i<x.len() { i+1 } else { i }
+        let .Some(eq)=index_of(part,"=") else { continue }
+        let key=std.text.ascii_lower_str(part[0..eq].trim())
+        let known=false
+        for p in ODBC_PLACES { if p==key { known=true } }
+        if !known { continue }
+        let at=std.text.ascii_lower_str(part[eq+1..part.len()].trim())
+        for mark in [",",":"] {
+            if index_of(at,mark,true) is .Some(p) { if p+1<at.len() && all_digits(at[p+1..at.len()]) { at=at[0..p].clone() } }
+        }
+        if !out.is_empty() && !at.is_empty() { out.push(";") }
+        out.push(at)
+    }
+    move out
+}
+fn all_digits(x:str) -> bool {
+    for i in 0..x.len() { if x.byte(i)<48 || x.byte(i)>57 { return false } }
+    true
+}
+// Where a connection goes, as it was written.
+fn place_text(l:Link,secret:str) -> str {
+    let x=value_of(l,"host")
+    if !x.is_empty() { return move x }
+    if readable(secret_key(l.engine)) { secret.clone() } else { value_of(l,"url") }
+}
+// Whether a server is written to its end: it has a dot or something comes after it. A short name
+// alone could still be growing.
+fn host_done(l:Link,secret:str) -> bool {
+    let at=host_of(l,secret)
+    if at.is_empty() { return false }
+    if at.contains(".") || at=="localhost" { return true }
+    let x=std.text.ascii_lower_str(place_text(l,secret))
+    if index_of(x,at,true) is .Some(i) { i+at.len()<x.len() } else { true }
+}
 // The server a password goes to, without its port.
 fn host_of(l:Link,secret:str) -> str {
-    let x=value_of(l,"host")
-    if x.is_empty() { x=if secret_key(l.engine)=="uri" { secret.clone() } else { value_of(l,"url") } }
+    if secret_key(l.engine)=="connection" { return odbc_server(secret) }
+    let x=place_text(l,secret)
+    // Still on its way to "://".
+    if x.ends_with(":") || x.ends_with(":/") { return "" }
     if index_of(x,"://") is .Some(i) { x=x[i+3..x.len()].clone() }
     for end in ["/","?","#"] { if index_of(x,end) is .Some(i) { x=x[0..i].clone() } }
     if index_of(x,"@",true) is .Some(i) { x=x[i+1..x.len()].clone() }
@@ -274,6 +336,7 @@ fn private_part(x:str) -> Option<(u64,u64)> {
     }
     .None
 }
+fn private_text(x:str) -> str { if private_part(x) is .Some(p) { x[p.0..p.1].clone() } else { "" } }
 fn hide_password(x:str) -> str {
     let .Some((from,to))=private_part(x) else { return x.clone() }
     "${x[0..from]}${bullets(count_chars(x[from..to]))}${x[to..x.len()]}"
@@ -445,4 +508,17 @@ test "only the password is hidden in connection strings" {
     let secret=""
     assert (paste_url(mut l,mut secret,"libsql://shop.turso.io?authToken=abc") ?? "").starts_with("libsql://shop.turso.io")
     assert secret=="abc" && value_of(l,"url")=="libsql://shop.turso.io"
+}
+
+test "edits, servers and connection strings are told apart" {
+    assert one_key("one","ones") && one_key("ones","one") && one_key("node1.example","node2.example") && one_key("é1","è1") && one_key("","a") && one_key("a","a")
+    assert !one_key("one","two") && !one_key("one","") && !one_key("","one") && !one_key("aé","bè")
+    let l=Link { engine:13 }
+    assert host_of(l,"Driver={ODBC;Server=x};Server=tcp:DB.example,1433;UID=sa;PWD={a;Server=b}")=="tcp:db.example"
+    assert host_of(l,"DSN=sales;PWD=x")=="sales" && host_of(l,"PWD=a{b;Server=two")=="two" && host_of(l,"UID=sa;PWD=x").is_empty() && host_of(l,"").is_empty()
+    assert host_done(l,"Server=db;") && !host_done(l,"Server=db")
+    let r=Link { engine:26 }
+    put_value(mut r,"url","http://db"); assert !host_done(r,"")
+    put_value(mut r,"url","http://db:9200"); assert host_done(r,"") && host_of(r,"")=="db"
+    put_value(mut r,"url","http://db.example"); assert host_done(r,"")
 }

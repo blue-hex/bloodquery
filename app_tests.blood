@@ -424,7 +424,7 @@ test "a password never follows the form to another server" {
             tell(mut r,.PickEngine(code))
             // The token may come first.
             tell(mut r,.FormText(key.clone(),"tok3n"))
-            for part in ["$scheme://o","$scheme://on","$scheme://one.example"] { tell(mut r,.FormText("url",part.clone())) }
+            for part in ["$scheme://","$scheme://o","$scheme://on","$scheme://one.example"] { tell(mut r,.FormText("url",part.clone())) }
             assert r.app.form.secret=="tok3n"
             tell(mut r,.FormText(key.clone(),"tok3n"))
             tell(mut r,.FormText("url","$scheme://one.example/x"))
@@ -606,6 +606,171 @@ test "the ER diagram reads tables and keys and moves between them" {
         // Back to the results loads the table that was chosen.
         click(mut r,304.0,357.0)
         assert r.app.dbs[0].mode==0 && r.app.dbs[0].grid.names.len()==2 && r.app.dbs[0].error.is_empty()
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "token entered first must not follow a replacement server on save" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        tell(mut r,.NewLink)
+        tell(mut r,.PickEngine(17))
+        tell(mut r,.FormText("token","sample-only"))
+        tell(mut r,.FormText("url","libsql://one.example"))
+        assert r.app.form.secret=="sample-only"
+        tell(mut r,.FormText("url","libsql://different.example"))
+        let before=r.app.links.len()
+        tell(mut r,.SaveLink(false))
+        if r.app.links.len()>before {
+            let l=r.app.links[before].clone()
+            assert value_of(l,"url")=="libsql://different.example"
+            assert read_secret(l.id).is_empty()
+        } else { assert r.app.form.secret.is_empty() }
+    }
+}
+
+test "a secret entered first belongs to the first server that follows" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        let c=ui.Cmds.new<Msg>()
+        let wrong:Vec<str>=[]
+        // How the first address arrives, how it is replaced, and whether it is tested, saved or opened.
+        for code in [17i32,19,25,26,27,2,8] { for typed in [false,true] { for way in 0..3 { for use in 0..3 {
+            let key=secret_key(code)
+            let field=if code==2 || code==8 { "host" } else { "url" }
+            let start=if field=="host" { "" } else if code==17 { "libsql://" } else if code==25 { "redis://" } else { "https://" }
+            tell(mut r,.NewLink)
+            if code!=2 { tell(mut r,.PickEngine(code)) }
+            tell(mut r,.FormText(key.clone(),"tok3n"))
+            let first="${start}one.example"
+            if typed { for n in 1..first.len()+1 { tell(mut r,.FormText(field.clone(),first[0..n].clone())) } }
+            else { tell(mut r,.FormText(field.clone(),first.clone())) }
+            // Kept, and not taken for something half-typed on the way.
+            let kept=r.app.form.secret=="tok3n" && (r.app.form.home.clone() ?? "one.example")=="one.example"
+            let next="${start}two.example"
+            if way==0 { tell(mut r,.FormText(field.clone(),next.clone())) }
+            else if way==1 {
+                // Selected and typed over.
+                for n in 1..next.len()+1 { tell(mut r,.FormText(field.clone(),next[0..n].clone())) }
+            } else {
+                // Deleted and typed again, one letter at a time.
+                let n=first.len()
+                while n>start.len() { n-=1; tell(mut r,.FormText(field.clone(),first[0..n].clone())) }
+                for m in start.len()+1..next.len()+1 { tell(mut r,.FormText(field.clone(),next[0..m].clone())) }
+            }
+            let dropped=r.app.form.secret.is_empty()
+            let links=r.app.links.len()
+            handle(mut r.app,if use==0 { .TestLink } else { .SaveLink(use==2) },mut c)
+            let leaked=if use==0 { r.app.form.testing && r.app.probe.address.contains("tok3n") }
+                else if r.app.links.len()>links { read_secret(r.app.links[links].id)=="tok3n" } else { false }
+            let asked=dropped || r.app.form.note.contains("was cleared")
+            if !kept || leaked || !asked || !r.app.form.secret.is_empty() { wrong.push("$code typed=$typed way=$way use=$use") }
+            while r.app.form.testing { handle(mut r.app,.Poll(PROBE),mut c) }
+            tell(mut r,.CloseForm)
+        } } } }
+        if !wrong.is_empty() { std.sys.Stdio.eprintln("${wrong.len()} wrong: ${std.text.join(wrong,"; ")}") }
+        assert wrong.is_empty()
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "waiting secrets survive typing and are bound by whatever comes next" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        let c=ui.Cmds.new<Msg>()
+        // Token first, then the address letter by letter, with an early slip: it is sent there.
+        tell(mut r,.NewLink); tell(mut r,.PickEngine(26))
+        tell(mut r,.FormText("api_key","tok3n"))
+        for x in ["h","ht","htt","http","http:","http:/","http://","http://1","http://13","http://1","http://12","http://127.0.0.1","http://127.0.0.1:","http://127.0.0.1:1"] { tell(mut r,.FormText("url",x.clone())) }
+        handle(mut r.app,.TestLink,mut c)
+        assert r.app.form.testing && r.app.probe.address.contains("tok3n") && r.app.probe.address.contains("127.0.0.1:1")
+        while r.app.form.testing { handle(mut r.app,.Poll(PROBE),mut c) }
+        // Tested once, so it belongs there now.
+        tell(mut r,.FormText("url","http://127.0.0.2:1"))
+        handle(mut r.app,.TestLink,mut c)
+        assert !r.app.form.testing && r.app.form.secret.is_empty()
+        tell(mut r,.CloseForm)
+
+        // A short name could still be growing, until something else is changed.
+        for next in 0..5 {
+            tell(mut r,.NewLink); tell(mut r,.PickEngine(26))
+            tell(mut r,.FormText("api_key","tok3n"))
+            for x in ["http://","http://d","http://db","http://db1"] { tell(mut r,.FormText("url",x.clone())) }
+            if next==0 { tell(mut r,.FormText("name","Search")) } else if next==1 { tell(mut r,.FormEnv(2)) }
+            else if next==2 { tell(mut r,.FormShow); tell(mut r,.FormShow) } else if next==3 { tell(mut r,.FormGuard) } else { tell(mut r,.FormText("api_key","•••••")) }
+            for x in ["http://db","http://db2"] { tell(mut r,.FormText("url",x.clone())) }
+            handle(mut r.app,.TestLink,mut c)
+            assert !r.app.form.testing && r.app.form.secret.is_empty() && r.app.form.note.contains("API key for the old one was cleared")
+            tell(mut r,.CloseForm)
+        }
+
+        // A pasted one is complete at any length.
+        tell(mut r,.NewLink); tell(mut r,.PickEngine(26))
+        tell(mut r,.FormText("api_key","tok3n"))
+        tell(mut r,.FormText("url","http://db1")); tell(mut r,.FormText("url","http://db2"))
+        handle(mut r.app,.TestLink,mut c)
+        assert !r.app.form.testing && r.app.form.secret.is_empty()
+        tell(mut r,.CloseForm)
+        // Used without a host, a password belongs to this computer.
+        tell(mut r,.NewLink)
+        tell(mut r,.FormText("port","1")); tell(mut r,.FormText("password","pw"))
+        handle(mut r.app,.TestLink,mut c)
+        assert r.app.form.testing && r.app.probe.address.contains("password='pw'")
+        while r.app.form.testing { handle(mut r.app,.Poll(PROBE),mut c) }
+        for x in ["o","on","one"] { tell(mut r,.FormText("host",x.clone())) }
+        handle(mut r.app,.TestLink,mut c)
+        assert !r.app.form.testing && r.app.form.secret.is_empty()
+        tell(mut r,.CloseForm)
+        // Used without a URL, a token went nowhere and still waits.
+        tell(mut r,.NewLink); tell(mut r,.PickEngine(26))
+        tell(mut r,.FormText("api_key","tok3n"))
+        assert !secret_astray(mut r.app)
+        tell(mut r,.FormText("url","http://one.example"))
+        assert !secret_astray(mut r.app) && r.app.form.secret=="tok3n"
+        tell(mut r,.CloseForm)
+
+        // A password typed inside the address comes before its server too.
+        for use in 0..2 {
+            tell(mut r,.NewLink)
+            tell(mut r,.FormUrl("postgresql://maya:pw@"))
+            assert r.app.form.secret=="pw"
+            for x in ["o","n","e",".","e"] { tell(mut r,.FormUrl("${r.app.form.url}$x")) }
+            assert r.app.form.secret=="pw" && value_of(r.app.form.link,"host")=="one.e"
+            tell(mut r,.FormUrl(r.app.form.url.replace("one.e","two.e")))
+            handle(mut r.app,if use==0 { .TestLink } else { .SaveLink(true) },mut c)
+            assert !r.app.form.testing && r.app.form.on && r.app.form.secret.is_empty() && r.app.links.len()==1
+            tell(mut r,.CloseForm)
+        }
+
+        // Addresses and connection strings that are the secret themselves.
+        tell(mut r,.NewLink); tell(mut r,.PickEngine(24))
+        tell(mut r,.FormText("uri","mongodb://maya:s3cret@"))
+        tell(mut r,.FormText("uri","mongodb://maya:••••••@one.example/shop"))
+        assert r.app.form.secret=="mongodb://maya:s3cret@one.example/shop"
+        tell(mut r,.FormText("uri","mongodb://maya:••••••@two.example/shop"))
+        handle(mut r.app,.TestLink,mut c)
+        assert !r.app.form.testing && r.app.form.secret=="mongodb://maya@two.example/shop"
+        tell(mut r,.CloseForm)
+        for first in ["Driver={x};Server=one.example,1433;UID=sa;PWD=s3cret","PWD={s3cret};Driver={x};Server=one.example"] {
+            tell(mut r,.NewLink); tell(mut r,.PickEngine(13))
+            tell(mut r,.FormText("connection",first.clone()))
+            tell(mut r,.FormText("connection",hide_password(first).replace("{x}","{y}")))
+            assert r.app.form.secret.contains("s3cret") && r.app.form.secret.contains("{y}") && !secret_astray(mut r.app)
+            tell(mut r,.FormText("connection",hide_password(r.app.form.secret).replace("one.","two.")))
+            handle(mut r.app,.TestLink,mut c)
+            assert !r.app.form.testing && !r.app.form.secret.contains("s3cret") && r.app.form.secret.contains("Server=two.example") && !r.app.form.secret.contains("PWD=}")
+            assert r.app.form.note.contains("the password for the old one")
+            tell(mut r,.CloseForm)
+        }
+
+        // Correcting a shown secret does not move it. Entering another one does.
+        tell(mut r,.NewLink); tell(mut r,.PickEngine(17))
+        tell(mut r,.FormShow)
+        tell(mut r,.FormText("url","libsql://node1.example")); tell(mut r,.FormText("token","tok3n"))
+        tell(mut r,.FormText("url","libsql://node2.example")); tell(mut r,.FormText("token","tok3n4"))
+        assert secret_astray(mut r.app) && r.app.form.secret.is_empty()
+        tell(mut r,.FormText("token","another"))
+        assert !secret_astray(mut r.app) && r.app.form.secret=="another"
         for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
     }
 }

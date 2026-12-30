@@ -195,16 +195,35 @@ fn begin_form(mut a:App,move l:Link,move secret:str) {
     a.form=Form { on:true,link:move l,secret:move secret,url:move url,home:move home }
     a.home=true
 }
-// Notes which server a newly entered secret is for. One entered before the server waits for it.
+// Notes which server a newly entered secret is for. One entered before the server waits for it:
+// see follow_server.
 fn settle_secret(mut a:App) {
     let at=host_of(a.form.link,a.form.secret)
     a.form.home=if a.form.secret.is_empty() || at.is_empty() { .None } else { .Some(move at) }
+}
+// A secret still waiting takes the server that is there, once something else is used or changed.
+fn bind_secret(mut a:App) { if a.form.home.is_none() { settle_secret(mut a) } }
+// After an edit to the address: a waiting secret takes the first complete server. While that is
+// being typed it only grows. A pasted one is complete, and so is one that is then changed.
+fn follow_server(mut a:App,was:str,done:bool,typed:bool) {
+    if a.form.home.is_some() || a.form.secret.is_empty() { return }
+    let at=host_of(a.form.link,a.form.secret)
+    if at==was { return }
+    if was.is_empty() || at.starts_with(was) { if !typed { settle_secret(mut a) }; return }
+    if done || !typed { a.form.home=.Some(was.clone()) }
 }
 fn drop_secret(mut a:App) {
     let old=a.form.secret.clone()
     a.form.secret=""
     // A whole address keeps everything but its password.
-    if secret_key(a.form.link.engine)=="uri" { if url_password(old) is .Some(p) { a.form.secret="${old[0..p.0-1]}${old[p.1..old.len()]}" } }
+    if readable(secret_key(a.form.link.engine)) {
+        if private_part(old) is .Some(p) {
+            let from=if url_password(old).is_some() { p.0-1 } else { p.0 }
+            // An ODBC password in braces goes with both of them.
+            let to=if p.0<p.1 && old.byte(p.0)==123 && p.1<old.len() && old.byte(p.1)==125 { p.1+1 } else { p.1 }
+            a.form.secret="${old[0..from]}${old[to..old.len()]}"
+        }
+    }
     a.form.touched=true; a.form.home=.None
     if !a.form.url.is_empty() { a.form.url=write_url(a.form.link,a.form.secret) }
 }
@@ -214,11 +233,16 @@ fn secret_astray(mut a:App) -> bool {
     if a.form.secret.is_empty() { return false }
     let at=host_of(a.form.link,a.form.secret)
     let home=a.form.home ?? at
-    let private=secret_key(a.form.link.engine)!="uri" || url_password(a.form.secret) is .Some(_)
-    if home==at || !private { a.form.home=.Some(move at); return false }
+    let private=!readable(secret_key(a.form.link.engine)) || !private_text(a.form.secret).is_empty()
+    if home==at || !private {
+        // No host means this computer. No URL means it goes nowhere yet.
+        let nowhere=at.is_empty() && !pg_wire(a.form.link.engine) && a.form.link.engine!=8 && a.form.link.engine!=9
+        a.form.home=if nowhere { .None } else { .Some(move at) }
+        return false
+    }
     drop_secret(mut a)
     let name="password"
-    for i in inputs(a.form.link.engine) { if i.secret && i.key!="uri" { name=if i.key=="api_key" { "API key" } else { std.text.ascii_lower_str(i.label) } } }
+    for i in inputs(a.form.link.engine) { if i.secret && !readable(i.key) { name=if i.key=="api_key" { "API key" } else { std.text.ascii_lower_str(i.label) } } }
     a.form.note="The server changed, so the $name for the old one was cleared. Enter it again, or go on without it."
     a.form.good=false
     true
@@ -464,6 +488,7 @@ fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.Window
         .RemoveSure(_) => {}
         .PickEngine(code) => {
             if code==a.form.link.engine { return }
+            bind_secret(mut a)
             // Fields with the same meaning carry over.
             let old=a.form.link.clone()
             a.form.link.engine=code
@@ -479,15 +504,22 @@ fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.Window
         .FindEngine(x) => a.form.find=move x
         .FormText(key,x) => {
             a.form.note=""
+            let was=host_of(a.form.link,a.form.secret)
+            let done=host_done(a.form.link,a.form.secret)
+            if key!="url" && key!="host" && !readable(key) { bind_secret(mut a) }
             if key=="name" { a.form.link.name=move x }
             else if key=="folder" { a.form.link.folder=move x }
             else {
             if key==secret_key(a.form.link.engine) {
                 let masked=x.contains("•")
-                a.form.secret=if a.form.show { move x } else if readable(key) { show_password(a.form.secret,x) } else { unmask(a.form.secret,x) }
+                let old=a.form.secret.clone()
+                a.form.secret=if a.form.show { move x } else if readable(key) { show_password(old,x) } else { unmask(old,x) }
                 a.form.touched=true
-                // Bullets are still the old one, for the old server.
-                if a.form.show || !masked { settle_secret(mut a) }
+                // Bullets are still the old one, for the old server. So is one that shows and is corrected.
+                let before=if readable(key) { private_text(old) } else { old.clone() }
+                let after=if readable(key) { private_text(a.form.secret) } else { a.form.secret.clone() }
+                if before.is_empty() || (if a.form.show { !one_key(before,after) } else { !masked }) { settle_secret(mut a) }
+                else if readable(key) { follow_server(mut a,was,done,one_key(old,a.form.secret)) }
             }
             else if key=="url" && (a.form.link.engine==25 && url_password(x) is .Some(_) || x.contains("?authToken=")) {
                 // A password inside the address goes to the keychain, not to the saved link.
@@ -496,10 +528,10 @@ fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.Window
             }
             else {
                 // Another address in one go is another connection. Typing is checked when it is used.
-                let old=count_chars(value_of(a.form.link,key))
-                let now=count_chars(x)
-                let pasted=key=="url" && x.contains("://") && (now>old+1 || old>now+1)
+                let typed=one_key(value_of(a.form.link,key),x)
+                let pasted=key=="url" && x.contains("://") && !typed
                 put_value(mut a.form.link,key,move x)
+                if key=="url" || key=="host" { follow_server(mut a,was,done,typed) }
                 let at=host_of(a.form.link,"")
                 let home=a.form.home.clone() ?? at.clone()
                 if pasted && !at.is_empty() && !a.form.secret.is_empty() && at!=home { drop_secret(mut a) }
@@ -516,13 +548,19 @@ fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.Window
             if a.form.link.name==was { a.form.link.name="" }
             let masked=x.contains("•")
             let secret=a.form.secret.clone()
+            let was=host_of(old,secret)
+            let done=host_done(old,secret)
+            let typed=one_key(a.form.url,x)
             let shown=paste_url(mut a.form.link,mut secret,x)
-            if shown is .Some(text) { a.form.url=move text; a.form.secret=move secret; a.form.touched=true; if !masked { settle_secret(mut a) } }
+            if shown is .Some(text) {
+                a.form.url=move text; a.form.secret=move secret; a.form.touched=true
+                if masked { follow_server(mut a,was,done,typed) } else { settle_secret(mut a) }
+            }
             else { a.form.link=move old; a.form.url=move x }
         }
-        .FormEnv(env) => { a.form.link.env=env; if env==3 { a.form.link.guard=true } }
-        .FormGuard => a.form.link.guard = !a.form.link.guard
-        .FormShow => a.form.show = !a.form.show
+        .FormEnv(env) => { bind_secret(mut a); a.form.link.env=env; if env==3 { a.form.link.guard=true } }
+        .FormGuard => { bind_secret(mut a); a.form.link.guard = !a.form.link.guard }
+        .FormShow => { bind_secret(mut a); a.form.show = !a.form.show }
         .FormFile(fresh) => {
             let picked=if fresh { choose_new("database.sqlite") } else { choose_file() }
             if picked is .Some(p) { put_value(mut a.form.link,"file",p.clone()); a.form.note="" }
