@@ -1,0 +1,314 @@
+namespace bloodquery
+
+fn token_ink(kind:u64) -> u64 {
+    match kind { KEYWORD => SQL_KEYWORD, FUNCTION => SQL_FUNCTION, STRING => SQL_STRING, NUMBER => SQL_NUMBER, COMMENT => MUTED, _ => INK }
+}
+// A character grid: every position is a multiple of one measured width.
+fn sql_editor(s:State,mut v:ui.View<Msg>,width:f32,h:f32) {
+    let light=s.light
+    let cw=v.measure_text("mmmmmmmmmm",ui.Font.sized(14.0,MONO))/10.0
+    let gutter:f32=48.0
+    let rows=std.num.max((h/LINE_H).to_u64(),1)
+    let cols=std.num.max(((width-gutter-12.0)/cw).to_u64(),1)
+    let lines=line_number(s.sql,s.sql.len())+1
+    let max_top=std.num.max<f32>(0.0,(lines+1).to_f32()*LINE_H-h)
+    let top=bound(s.ed.top,max_top)
+    let first=(top/LINE_H).to_u64()
+    let shift=s.ed.left.to_u64()
+    let paper=fill(light,mut v,PAPER)
+    let clip=v.style(ui.Style { clip_children:true })
+    let numbers=v.style(ui.Style { font:ui.Font.aligned(13.0,MONO,.Right),color:.Some(color(light,MUTED)) })
+    let inks:Vec<ui.StyleId>=[]
+    for k in 0..6 { inks.push(font(light,mut v,token_ink(k),MONO,14.0)) }
+    let current=fill(light,mut v,HOVER)
+    let chosen=fill(light,mut v,SELECTION)
+    let bar=fill(light,mut v,BRAND)
+    let marks=if s.engine<24 { tokens(s.sql) } else { [] }
+    let (a,b)=selection(s.ed)
+    let here=line_number(s.sql,s.ed.caret)
+    let focused=s.ed.focused
+    v.col("editor",ui.Box { h:.Fixed(h),style:paper }) { mut v =>
+        let at=start_of_line(s.sql,first)
+        let mark:u64=0
+        for n in first..std.num.min(lines,first+rows+2) {
+            let end=line_end(s.sql,at)
+            let tall=if n==first { LINE_H-(top-first.to_f32()*LINE_H) } else { LINE_H }
+            v.row_ix(n,ui.Box { h:.Fixed(tall),align:.End,style:if n==here && a==b { current } else { clip } }) { mut v =>
+                v.text_box("n","${n+1}",.Fixed(gutter-16.0),.Fixed(LINE_H),numbers)
+                v.spacer("gap",.Fixed(16.0),.Fill)
+                v.stack("line",ui.Box { h:.Fixed(LINE_H),style:clip }) { mut v =>
+                    if a!=b && a<=end && b>=at {
+                        let from=column_of(s.sql,at,std.num.max(a,at))
+                        let to=column_of(s.sql,at,std.num.min(b,end))+(if b>end { 1 } else { 0 })
+                        if to>shift {
+                            let from=std.num.max(from,shift)
+                            v.row("chosen",ui.Box { h:.Fixed(LINE_H) }) { mut v =>
+                                v.spacer("x",.Fixed((from-shift).to_f32()*cw),.Fill)
+                                v.rect("range",ui.Box { w:.Fixed((to-from).to_f32()*cw),h:.Fill,style:chosen })
+                            }
+                        }
+                    }
+                    v.row("text",ui.Box { h:.Fixed(LINE_H) }) { mut v =>
+                        // Runs of one colour, each placed by its column.
+                        let i=byte_at_column(s.sql,at,shift)
+                        let used:f32=0.0
+                        while mark<marks.len() && marks[mark].end<=i { mark+=1 }
+                        let stop=std.num.min(end,byte_at_column(s.sql,at,shift+cols+2))
+                        while i<stop {
+                            let kind=PLAIN
+                            let next=stop
+                            if mark<marks.len() {
+                                if marks[mark].start<=i { kind=marks[mark].kind; next=std.num.min(stop,marks[mark].end) }
+                                else { next=std.num.min(stop,marks[mark].start) }
+                            }
+                            let x=(column_of(s.sql,at,i)-std.num.min(shift,column_of(s.sql,at,i))).to_f32()*cw
+                            let wide=column_of(s.sql,i,next).to_f32()*cw
+                            if x>used { v.spacer("s$i",.Fixed(x-used),.Fill) }
+                            v.text_box("t$i",s.sql[i..next],.Fixed(wide),.Fixed(LINE_H),inks[kind])
+                            used=x+wide
+                            i=next
+                            while mark<marks.len() && marks[mark].end<=i { mark+=1 }
+                        }
+                    }
+                    if n==here && focused {
+                        let col=column_of(s.sql,at,s.ed.caret)
+                        if col>=shift {
+                            v.row("caret",ui.Box { h:.Fixed(LINE_H),pad:ui.Insets.xy(0.0,3.0) }) { mut v =>
+                                v.spacer("x",.Fixed((col-shift).to_f32()*cw),.Fill)
+                                v.rect("bar",ui.Box { w:.Fixed(2.0),h:.Fill,style:bar })
+                            }
+                        }
+                    }
+                }
+            }
+            if end>=s.sql.len() { break }
+            at=end+1
+        }
+        if s.sql.is_empty() {
+            v.text("hint","            Type ${prompt(s.engine)} here, then press ${run_hint()} to run it.",font(light,mut v,MUTED))
+        }
+    }
+    v.on_input { move ev =>
+        let line=std.num.min(((std.num.max<f32>(ev.y,0.0)+top)/LINE_H).to_u64(),lines-1)
+        let col=(std.num.max<f32>(ev.x-gutter,0.0)/cw+0.5).to_u64()+shift
+        match move ev.kind {
+            .Down { button,clicks } => {
+                if button is .Right { return .Send(.Menu(EDITOR,0,ev.rect.x+ev.x,ev.rect.y+ev.y)) }
+                .Send(.Editor(.Press(line,col,clicks.to_u64(),ev.mods.shift),rows,cols))
+            }
+            .Move => if s.ed.sweeping { .Send(.Editor(.Sweep(line,col),rows,cols)) } else { .Pass }
+            .Wheel { dx,dy,.. } => .Send(.Editor(.Wheel(dx/cw,dy),rows,cols))
+            .Text { text } => .Send(.Editor(.Type(move text),rows,cols))
+            .Key { key,.. } => {
+                if ev.mods.cmd && key is .Enter { return .Pass }
+                let edits=key is .Tab | .Enter | .Space | .Up | .Down | .PageUp | .PageDown
+                if edits && !(ev.mods.ctrl || (ev.mods.cmd && key is .Tab)) || (ev.mods.cmd && key==(ui.KeyIn.Char { ch:47 })) || !(ui.edit_key(key,ev.mods) is .Pass) {
+                    return .Send(.Editor(.Key(key,ev.mods),rows,cols))
+                }
+                .Pass
+            }
+            .Up { .. } | .Cancel => .Send(.Editor(.Lift,rows,cols))
+            .Focus => .Send(.Editor(.Focus(true),rows,cols))
+            .Blur => .Send(.Editor(.Focus(false),rows,cols))
+            .Composing { .. } => .Take
+            _ => .Pass
+        }
+    }
+}
+fn run_hint() -> str { save_hint() }
+
+const CHART_BAR: f32 = 40.0
+// The one page of a database: the query on top, what it gave underneath.
+fn work_page(s:State,mut v:ui.View<Msg>,width:f32) {
+    let light=s.light
+    if !s.wide {
+        run_bar(s,mut v)
+        let h=editor_room(s,v.height())
+        sql_editor(s,mut v,width,h)
+    }
+    result_bar(s,mut v,width)
+    if filters_open(s) { filter_bar(s,mut v) }
+    if !s.error.is_empty() { error_bar(s,mut v) }
+    let tall=grid_room(s,v.height())+HEAD
+    if s.mode==4 { diagram(s,mut v,width,std.num.max<f32>(tall,60.0)); return }
+    if s.grid.names.is_empty() {
+        let dim=font(light,mut v,MUTED)
+        v.col("blank",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+            if s.pending==1 && s.waited>250 { v.text("wait","Loading ${s.table}…",dim) }
+            else if s.pending==0 && s.error.is_empty() {
+                if s.mode==1 || s.mode==2 { v.text("none",if s.table.is_empty() { "Name a table in the query to see it here." } else { "Nothing to show here." },dim) }
+                else if !s.ran || s.mode==0 { v.text("none",if s.mode==0 { "Nothing to show here." } else { "Results appear here." },dim) }
+            }
+        }
+        return
+    }
+    if charting(s) {
+        let c=s.chart
+        v.row("chart-bar",ui.Box { h:.Fixed(CHART_BAR),align:.End,gap:6.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+            menu_button(light,mut v,"kind",if c.kind==0 { "Bars" } else { "Line" },"",CHART_KIND,0,true)
+            menu_button(light,mut v,"x","Across: ${shorten(s.grid.names[c.x],18)}","",CHART_X,0,true)
+            menu_button(light,mut v,"y","Up: ${shorten(s.grid.names[c.y],18)}","",CHART_Y,0,true)
+        }
+        v.row("results",ui.Box { h:.Fill }) { mut v => chart(s,mut v,width,tall-CHART_BAR) }
+    } else { grid(s,mut v,width) }
+}
+fn charting(s:State) -> bool { (s.mode==0 || s.mode==3) && s.chart.view==1 && chartable(s.grid) }
+fn run_bar(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let dim=font(light,mut v,MUTED)
+    v.row("run-bar",ui.Box { h:.Fixed(TOOLBAR),align:.Center,gap:6.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+        let slow=(s.pending==3 && s.waited>=120) || (s.pending==1 && s.waited>=800 && !s.mysql)
+        if slow || s.want==RUN || s.want==EXPLAIN { button(light,mut v,"run","Stop","stop",.Stop,1) }
+        else { button(light,mut v,"run","Run","play",.Run,1,run_hint()) }
+        if s.engine<24 { button(light,mut v,"format","Format","",.Tidy,2) }
+        v.space()
+        if s.pending!=0 && s.pending!=3 && !behind(s) && (s.want==RUN || s.want==EXPLAIN) { v.text("queue","Waiting for the connection…",dim) }
+        else if slow { v.text("time","Running for ${std.text.fmt_f64_fixed(s.waited.to_f64()/1000.0,1)} s",dim) }
+        let kept=false
+        for q in s.link.saved { if q.name==s.title && q.sql==s.sql { kept=true } }
+        if kept { v.text("kept","Saved",dim) } else { menu_button(light,mut v,"save","Save","saved",NAME) }
+    }
+}
+fn result_bar(s:State,mut v:ui.View<Msg>,width:f32) {
+    let light=s.light
+    let rows=s.mode==0 || s.mode==3
+    v.col("divider",ui.Box { h:.Fixed(TOOLBAR+(if s.wide { 1.0 } else { 2.0 })),style:fill(light,mut v,PAPER) }) { mut v =>
+        if !s.wide { rule(light,mut v,"over") }
+        v.row("result-bar",ui.Box { h:.Fill,align:.Center,gap:6.0,pad:ui.Insets.xy(12.0,0.0),style:v.style(ui.Style { clip_children:true }) }) { mut v =>
+            if s.draft.active {
+                v.text("edit","Editing ${s.grid.names.get_cloned(s.draft.col) ?? ""}",font(light,mut v,INK,ui.FACE_SEMIBOLD))
+                v.space()
+                button(light,mut v,"null",if s.draft.clear_value { "Will be NULL" } else { "Set to NULL" },if s.draft.clear_value { "check" } else { "" },.NullCell)
+                button(light,mut v,"discard","Discard","",.DiscardCell,0,"Esc")
+                button(light,mut v,"save","Save change","",.ApplyCell,1,save_hint())
+                return
+            }
+            v.row("view",segments(light,mut v)) { mut v =>
+                segment(light,mut v,"table","Results",rows && !charting(s),.Fixed(70.0),.View(0))
+                if chartable(if rows { s.grid } else { s.held }) { segment(light,mut v,"chart","Chart",charting(s),.Fixed(58.0),.View(1)) }
+                segment(light,mut v,"structure","Schema",s.mode==1,.Fixed(70.0),.Mode(1))
+                segment(light,mut v,"index","Indexes",s.mode==2,.Fixed(70.0),.Mode(2))
+                if has_diagram(s) { segment(light,mut v,"diagram","ER diagram",s.mode==4,.Fixed(92.0),.Mode(4)) }
+            }
+            v.space()
+            let note=status_text(s)
+            if !note.is_empty() && width>640.0 { v.text("count",note,font(light,mut v,MUTED)) }
+            if s.mode==0 && (s.page>0 || s.grid.more) {
+                v.row("pages",ui.Box { w:.Hug }) { mut v =>
+                    button(light,mut v,"prev","","left",.Page(false),2)
+                    button(light,mut v,"next","","right",.Page(true),2)
+                }
+            }
+            if s.mode==4 && !s.table.is_empty() {
+                v.row("reach",segments(light,mut v)) { mut v =>
+                    segment(light,mut v,"one","This table",!s.er_all,.Fixed(86.0),.DiagramAll(false))
+                    segment(light,mut v,"all","All tables",s.er_all,.Fixed(84.0),.DiagramAll(true))
+                }
+            }
+            if s.mode==0 && s.engine<13 && (s.filtering || width>880.0) { button(light,mut v,"filter",if s.filtering && !s.applied.is_empty() { "Filtered" } else { "Filter" },"filter",if s.filtering { .Fold } else { .Filters },2) }
+            if rows && !s.grid.names.is_empty() {
+                if width>780.0 { button(light,mut v,"export","Export","export",.Export,2) }
+                menu_button(light,mut v,"more","","more",ROWS)
+            }
+            if s.wide { button(light,mut v,"size",if width>700.0 { "Show query" } else { "" },"shrink",.Expand,2) }
+            else { button(light,mut v,"size",if width>700.0 { "Expand" } else { "" },"expand",.Expand,2) }
+        }
+        rule(light,mut v,"under")
+    }
+    if !s.wide { v.on_drag { ev => .Some(.Split(ev)) } }
+}
+
+fn height_of(x:f64,bottom:f64,top:f64,h:f32) -> f32 { ((x-bottom)/(top-bottom)).to_f32()*h }
+fn chart(s:State,mut v:ui.View<Msg>,width:f32,height:f32) {
+    let light=s.light
+    let c=s.chart
+    let values=chart_values(s.grid,c)
+    if values.is_empty() { v.spacer("none",.Fixed(width),.Fill); return }
+    let high:f64=0.0
+    let low:f64=0.0
+    for x in values { if x>high { high=x }; if x<low { low=x } }
+    let step=axis_step(high-low)
+    let top=step*(high/step).ceil()
+    let bottom=step*(low/step).floor()
+    if top==bottom { top=bottom+step }
+    let left:f32=64.0
+    let area_w=width-left-24.0
+    let note:f32=if s.grid.rows.len()>CHART_LIMIT { 22.0 } else { 0.0 }
+    let area_h=std.num.max<f32>(height-64.0-note,40.0)
+    let n=values.len()
+    let slot=area_w/n.to_f32()
+    let small=v.style(ui.Style { font:ui.Font.aligned(12.0,ui.FACE_REGULAR,.Right),color:.Some(color(light,MUTED)) })
+    let label=v.style(ui.Style { font:ui.Font.aligned(12.0,ui.FACE_REGULAR,.Center),color:.Some(color(light,MUTED)) })
+    let strong=v.style(ui.Style { font:ui.Font.aligned(12.0,ui.FACE_SEMIBOLD,.Center),color:.Some(color(light,INK)) })
+    let bar=v.style(ui.Style { bg:.Some(color(light,SOFT)),radius:3.0 })
+    let hot=v.style(ui.Style { bg:.Some(color(light,BRAND)),radius:3.0 })
+    let tip=v.style(ui.Style { bg:.Some(color(light,INK)),radius:8.0,clip_children:true })
+    let tip_name=font(light,mut v,PAPER,ui.FACE_REGULAR,12.0)
+    let tip_value=font(light,mut v,PAPER,ui.FACE_SEMIBOLD,14.0)
+    let grid_line=fill(light,mut v,LINE)
+    v.col("chart",ui.Box { w:.Fixed(width),h:.Fill,pad:ui.Insets { left:0.0,right:0.0,top:22.0,bottom:0.0,specified:true } }) { mut v =>
+        v.stack("plot",ui.Box { h:.Fixed(area_h+34.0) }) { mut v =>
+            let zero=height_of(0.0,bottom,top,area_h)
+            let lines=((top-bottom)/step+0.5).to_u64()
+            v.col("lines",ui.Box { h:.Fill }) { mut v =>
+                let gap=area_h/lines.to_f32()
+                for i in 0..lines+1 {
+                    v.row_ix(i,ui.Box { h:.Fixed(if i==lines { 16.0 } else { gap }),gap:10.0 }) { mut v =>
+                        v.col("name",ui.Box { w:.Fixed(left-10.0),h:.Fixed(1.0),justify:.Center }) { mut v =>
+                            v.text_box("text",compact(top-step*i.to_f64()),.Fill,.Fixed(14.0),small)
+                        }
+                        v.rect("line",ui.Box { w:.Fixed(area_w),h:.Fixed(1.0),style:grid_line })
+                    }
+                }
+            }
+            let over:Option<u64>=.None
+            v.row("bars",ui.Box { h:.Fill,pad:ui.Insets { left:left,right:0.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+                for i in 0..n {
+                    let id=v.scope_id().index(i)
+                    let on=v.hover_within(id)
+                    if on { over=.Some(i) }
+                    v.col_ix(i,ui.Box { w:.Fixed(slot),h:.Fill,align:.Center }) { mut v =>
+                        let y=height_of(values[i],bottom,top,area_h)
+                        let tall=if y>zero { y-zero } else { zero-y }
+                        v.spacer("above",.Fill,.Fixed(area_h-(if y>zero { y } else { zero })))
+                        if c.kind==0 { v.rect("bar",ui.Box { w:.Fixed(std.num.max<f32>(slot*0.6,1.0)),h:.Fixed(std.num.max<f32>(tall,1.0)),style:if on || i==s.selected { hot } else { bar } }) }
+                        else { v.spacer("bar",.Fill,.Fixed(tall)) }
+                        v.spacer("below",.Fill,.Fixed(if y>zero { zero } else { zero-tall }+8.0))
+                        let every=std.num.max((64.0/slot).ceil().to_u64(),1)
+                        if i%every==0 { v.text_box("label",shorten(s.grid.rows[i][c.x],14),.Fixed(std.num.max<f32>(slot*every.to_f32()-4.0,10.0)),.Fixed(16.0),if i==s.selected { strong } else { label }) }
+                    }
+                    v.on_click(.Select(i))
+                }
+            }
+            if c.kind==1 {
+                v.row("trend",ui.Box { h:.Fill,pad:ui.Insets { left:left,right:0.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+                    v.canvas_static("line",ui.Size { w:area_w,h:area_h }) { mut g =>
+                        let st=ui.canvas.StrokeStyle { width:2.0,ink:color(light,BRAND) }
+                        for i in 1..n {
+                            g.line(ui.canvas.Pt.new((i.to_f32()-0.5)*slot,area_h-height_of(values[i-1],bottom,top,area_h)),ui.canvas.Pt.new((i.to_f32()+0.5)*slot,area_h-height_of(values[i],bottom,top,area_h)),st)
+                        }
+                        for i in 0..n { g.arc(ui.canvas.Pt.new((i.to_f32()+0.5)*slot,area_h-height_of(values[i],bottom,top,area_h)),if over==Option.Some(i) { 4.0 } else { 2.0 },0.0,6.2832,st) }
+                    }
+                }
+            }
+            if over is .Some(i) {
+                let name=shorten(s.grid.rows[i][c.x],30)
+                let value=s.grid.rows[i][c.y].clone()
+                let wide=24.0+std.num.max<f32>(v.measure_text(name,ui.Font.sized(12.0,ui.FACE_REGULAR)),v.measure_text(value,ui.Font.sized(14.0,ui.FACE_SEMIBOLD)))
+                let x=left+(i.to_f32()+0.5)*slot-wide/2.0
+                let y=area_h-height_of(values[i],bottom,top,area_h)-58.0
+                v.col("tip",ui.Box { h:.Fill }) { mut v =>
+                    v.spacer("y",.Fill,.Fixed(std.num.max<f32>(y,0.0)))
+                    v.row("line",ui.Box { h:.Fixed(50.0) }) { mut v =>
+                        v.spacer("x",.Fixed(std.num.max<f32>(0.0,std.num.min<f32>(x,width-wide-4.0))),.Fill)
+                        v.col("box",ui.Box { w:.Fixed(wide),h:.Fixed(50.0),justify:.Center,style:tip,pad:ui.Insets.xy(12.0,6.0) }) { mut v =>
+                            v.text("name",name,tip_name)
+                            v.text("value",value,tip_value)
+                        }
+                    }
+                }
+            }
+        }
+        if note>0.0 { v.text_box("note","First $CHART_LIMIT of ${thousands(s.grid.rows.len())} rows",.Fill,.Fixed(note),label) }
+    }
+}

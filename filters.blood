@@ -6,6 +6,8 @@ struct Rule {
     field: u64 = 0
     op: u64 = 0
     value: str = ""
+    // Set before the columns are known, then turned into `field`.
+    column: str = ""
 }
 
 // Field zero searches all columns. Identifiers only come from the result schema.

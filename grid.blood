@@ -1,0 +1,368 @@
+namespace bloodquery
+
+fn matches(x: str, q: str) -> bool {
+    q.is_empty() || std.text.ascii_lower_str(x).contains(std.text.ascii_lower_str(q))
+}
+// Space for whole rows below the header, given the window height.
+fn editor_room(s:State,h:f32) -> f32 { std.num.min<f32>(s.split,std.num.max<f32>(h-TOP-TABS-STATUS-TOOLBAR*2.0-160.0,96.0)) }
+fn filters_open(s:State) -> bool { s.mode==0 && s.filtering && !s.folded }
+fn grid_room(s:State,h:f32) -> f32 {
+    let room=h-TOP-TABS-STATUS-TOOLBAR-2.0-HEAD
+    if !s.wide { room-=TOOLBAR+editor_room(s,h)+1.0 }
+    if filters_open(s) { room-=filter_height(s) }
+    if !s.error.is_empty() { room-=40.0 }
+    room
+}
+fn grid_rows(s:State,h:f32,w:f32) -> u64 {
+    let room=grid_room(s,h)
+    if grid_width(s)>w-12.0 { room-=12.0 }
+    if room<ROW { 1 } else { (room/ROW).to_u64() }
+}
+
+// Only what is on screen is declared, so ten thousand rows cost the same as thirty.
+fn grid(s: State, mut v: ui.View<Msg>, width: f32) {
+    let light=s.light
+    let n = s.grid.names.len()
+    let content=grid_width(s)
+    let w=width-12.0
+    let limit=bound(content-w,content)
+    let x=bound(s.horizontal,limit)
+    let first:u64=0
+    let skip=x
+    while first<n && skip>=width_at(s,first) {
+        skip-=width_at(s,first)
+        first+=1
+    }
+    let end=first
+    let available=w+skip
+    while end<n && available>0.0 { available-=width_at(s,end); end+=1 }
+    let visible=grid_rows(s,v.height(),width)
+    let max_y=vertical_limit(s,visible)
+    let y=bound(s.vertical,max_y)
+    let start=(y/ROW).to_u64()
+    let cut=y-start.to_f32()*ROW
+    let stop=std.num.min(start+visible+2,s.grid.rows.len())
+    let keys=primary(s)
+
+    let paper=fill(light,mut v,PAPER)
+    let plain=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),clip_children:true })
+    let hair=fill(light,mut v,HOVER)
+    let chosen=fill(light,mut v,HOVER)
+    let clip=v.style(ui.Style { clip_children:true })
+    // Leaves room for exactly one line, centred.
+    let pad=ui.Insets.xy(12.0,(ROW-17.0)/2.0)
+    let words=v.style(ui.Style { font:ui.Font.sized(13.0,ui.FACE_REGULAR),color:.Some(color(light,INK)),pad:pad })
+    let digits=v.style(ui.Style { font:ui.Font.aligned(13.0,ui.FACE_REGULAR,.Right),color:.Some(color(light,INK)),pad:pad })
+    let keyed=v.style(ui.Style { font:ui.Font.sized(13.0,ui.FACE_REGULAR),color:.Some(color(light,MUTED)),pad:pad })
+    let empty=v.style(ui.Style { font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:.Some(color(light,SOFT)),pad:pad })
+    let picked=v.style(ui.Style { radius:4.0,border_w:1.5,border:.Some(color(light,BRAND)) })
+    let title=font(light,mut v,MUTED,ui.FACE_MEDIUM)
+    let entry=field_style(light,mut v,ROW-2.0)
+    v.col("records",ui.Box { h:.Fill,style:paper }) { mut v =>
+        v.row("head",ui.Box { h:.Fixed(HEAD),style:paper }) { mut v =>
+            let near=v.hover_within(v.scope_id())
+            for j in first..end {
+                let full=width_at(s,j)
+                if full<=0.0 { continue }
+                let shown=if j==first { full-skip } else { full }
+                v.row_ix(j,ui.Box { w:.Fixed(shown),h:.Fill,justify:.End,style:clip }) { mut v =>
+                    v.col("cell",ui.Box { w:.Fixed(full-7.0),h:.Fill,justify:.Center,pad:ui.Insets { left:12.0,right:5.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+                        let name=s.grid.names[j].clone()
+                        let right=(s.grid.numeric.get_cloned(j) ?? false) && !is_id(name) && !keys.contains(name)
+                        let to=linked(s,name)
+                        v.row("title",ui.Box { h:.Fixed(18.0),align:.Center,gap:4.0,justify:if right { .End } else { .Start } }) { mut v =>
+                            if keys.contains(name) { icon(light,mut v,"key","key",MUTED,13.0) }
+                            else if !to.is_empty() { icon(light,mut v,"link","link",MUTED,13.0) }
+                            v.text("name",name,title)
+                            if s.sort==j+1 { icon(light,mut v,"sort",if s.desc { "down" } else { "up" },INK,13.0) }
+                        }
+                    }
+                    v.on_click(.Sort(j+1))
+                    v.col("grip",ui.Box { w:.Fixed(7.0),h:.Fill,align:.End,pad:ui.Insets.xy(0.0,8.0) }) { mut v => if near { rule(light,mut v,"line",true) } }
+                    v.on_drag { ev => .Some(.Widen(j,ev)) }
+                }
+            }
+        }
+        rule(light,mut v,"under")
+        v.row("viewport",ui.Box.fill()) { mut v =>
+            v.stack("body",ui.Box { w:.Fixed(w),h:.Fill,style:clip }) { mut v =>
+                v.col("hairs",ui.Box { h:.Fill }) { mut v =>
+                    for i in start..stop {
+                        v.spacer("s$i",.Fill,.Fixed(if i==start { std.num.max<f32>(ROW-cut-1.0,0.0) } else { ROW-1.0 }))
+                        v.rect("h$i",ui.Box { h:.Fixed(1.0),style:hair })
+                    }
+                }
+                v.col("rows",ui.Box { h:.Fill }) { mut v =>
+                    for i in start..stop {
+                        let st=if i==s.selected { chosen } else { plain }
+                        v.row_ix(i,ui.Box { h:.Fixed(if i==start { ROW-cut } else { ROW }),align:.End,style:st }) { mut v =>
+                            for j in first..end {
+                                let full=width_at(s,j)
+                                if full<=0.0 { continue }
+                                let shown=if j==first { full-skip } else { full }
+                                let none=null_at(s.grid,i,j)
+                                let ink=if none { empty } else if s.grid.numeric.get_cloned(j) ?? false { if is_id(s.grid.names[j]) || keys.contains(s.grid.names[j]) { keyed } else { digits } } else { words }
+                                let text=if none { "NULL" } else { glance(s.grid,i,j,full) }
+                                if i==s.selected && j==s.col && !s.draft.active {
+                                    v.stack("at",ui.Box { w:.Fixed(shown),h:.Fixed(ROW),style:picked }) { mut v => v.text_box("text",text,.Fill,.Fill,ink) }
+                                } else if j==first && skip>0.0 {
+                                    v.row("c$j",ui.Box { w:.Fixed(shown),h:.Fixed(ROW),justify:.End,style:clip }) { mut v => v.text_box("text",text,.Fixed(full),.Fill,ink) }
+                                } else { v.text_box("c$j",text,.Fixed(shown),.Fixed(ROW),ink) }
+                            }
+                        }
+                    }
+                }
+                // The editor floats over its cell and keeps one identity wherever that is.
+                let dy=if s.draft.active { s.draft.row.to_f32()*ROW-y } else { -1.0 }
+                v.col("edit",ui.Box { h:.Fill }) { mut v =>
+                    if s.draft.active && dy>=0.0 {
+                        let dx:f32=-x
+                        for j in 0..s.draft.col { dx+=width_at(s,j) }
+                        v.spacer("down",.Fill,.Fixed(dy))
+                        v.row("line",ui.Box { h:.Fixed(ROW),align:.Center }) { mut v =>
+                            v.spacer("across",.Fixed(std.num.max<f32>(dx,0.0)),.Fill)
+                            let wide=std.num.max<f32>(width_at(s,s.draft.col),170.0)
+                            v.field("entry",if s.draft.clear_value { "NULL" } else { "Empty text" },s.draft.value,ui.FieldSpec { w:.Fixed(wide),..entry }) { move x => .DraftText(move x) }
+                        }
+                    }
+                }
+            }
+            let entry_id=v.scope_id().child("body").child("edit").child("line").child("entry")
+            v.on_input { move ev =>
+                let row=((ev.y+y)/ROW).to_u64()
+                let at=ev.x+x
+                let col:u64=0
+                while col+1<n && at>=width_at(s,col) { at-=width_at(s,col); col+=1 }
+                match ev.kind {
+                    .Down { button,clicks } => {
+                        if ev.y<0.0 || row>=s.grid.rows.len() || n==0 { return .Pass }
+                        if button is .Right { return .Send(.Menu(CELL,row*n+col,ev.rect.x+ev.x,ev.rect.y+ev.y)) }
+                        if clicks==2 && !keys.is_empty() { return .Send(.StartCell(row,col,entry_id)) }
+                        .Send(.Pick(row,col))
+                    }
+                    .Wheel { dx,dy,.. } => {
+                        if ev.mods.shift && dx==0.0 { return .Send(.Pan(dy,0.0,w,visible)) }
+                        .Send(.Pan(dx,dy,w,visible))
+                    }
+                    _ => .Pass
+                }
+            }
+            let h=visible.to_f32()*ROW
+            let size=std.num.max<f32>(28.0,bound(h*h/(h+max_y),h))
+            let bar=v.style(ui.Style { bg:.Some(color(light,THUMB)),radius:4.0,hover_bg:.Some(color(light,MUTED)) })
+            v.col("vertical",ui.Box { w:.Fixed(12.0),h:.Fill,pad:ui.Insets.xy(2.0,0.0) }) { mut v =>
+                if max_y>0.0 {
+                    v.spacer("before",.Fill,.Fixed((h-size)*y/max_y))
+                    v.rect("thumb",ui.Box { h:.Fixed(size),style:bar })
+                }
+            }
+            v.on_drag { ev => .Some(.ScrollTo(false,ev,max_y,size)) }
+        }
+        if limit>0.0 {
+            let thumb=std.num.max<f32>(28.0,w*w/content)
+            let bar=v.style(ui.Style { bg:.Some(color(light,THUMB)),radius:4.0,hover_bg:.Some(color(light,MUTED)) })
+            v.row("horizontal",ui.Box { w:.Fixed(w),h:.Fixed(12.0),pad:ui.Insets.xy(0.0,2.0) }) { mut v =>
+                v.spacer("before",.Fixed((w-thumb)*x/limit),.Fill)
+                v.rect("thumb",ui.Box { w:.Fixed(thumb),h:.Fill,style:bar })
+            }
+            v.on_drag { ev => .Some(.ScrollTo(true,ev,limit,thumb)) }
+        }
+    }
+}
+// Ids are labels, so they line up on the left like text.
+fn is_id(name:str) -> bool { let x=std.text.ascii_lower_str(name); x=="id" || x.ends_with("_id") }
+// Easy to read on screen: exact times stop at the second until the column is widened.
+fn glance(g:Grid,i:u64,j:u64,width:f32) -> str {
+    let x=g.rows[i][j]
+    let kind=g.types.get_cloned(j) ?? ""
+    if kind=="boolean" || kind=="bool" { if x=="t" { return "true" }; if x=="f" { return "false" } }
+    if kind.contains("time") && width<200.0 && x.len()>19 && x.is_char_boundary(19) && x.byte(4)==45 { return x[0..19].clone() }
+    tidy(x)
+}
+// Long values are cut before shaping. The details panel and copying use the full text.
+fn tidy(x:str) -> str {
+    let short=if x.len()>240 { shorten(x,240) } else { x.clone() }
+    if short.contains("\n") { short.replace("\r","").replace("\n"," ⏎ ") } else { move short }
+}
+fn linked(s:State,column:str) -> str {
+    if s.mode!=0 { return "" }
+    for r in s.relations { if r.table==s.table && r.column==column { return r.to_table.clone() } }
+    ""
+}
+
+fn error_bar(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let st=v.style(ui.Style { bg:.Some(color(light,TINT)),clip_children:true })
+    let words=font(light,mut v,TINT_INK,ui.FACE_MEDIUM)
+    v.row("error",ui.Box { h:.Fixed(40.0),align:.Center,gap:9.0,style:st,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
+        icon(light,mut v,"icon","warning",TINT_INK)
+        v.text_box("text",s.error.replace("\n","  "),.Fill,.Fixed(18.0),words)
+        if lost(s.error) { button(light,mut v,"again","Reconnect","refresh",.Reconnect) }
+    }
+}
+fn lost(e:str) -> bool {
+    let x=std.text.ascii_lower_str(e)
+    x.contains("reconnect") || x.contains("connection to the server") || x.contains("server closed") || x.contains("terminating connection") || x.contains("gone away") || x.contains("lost connection") || x.contains("no connection")
+}
+fn save_hint() -> str { if std.os.target() is .MacOs { "⌘↵" } else { "Ctrl ↵" } }
+fn thousands(n:u64) -> str {
+    let raw="$n"
+    let out=""
+    for i in 0..raw.len() {
+        if i>0 && (raw.len()-i)%3==0 { out.push(",") }
+        out.push(raw[i..i+1])
+    }
+    move out
+}
+fn size_of(s:State,i:u64) -> str {
+    let n=s.sizes.get_cloned(i) ?? -1
+    if n<0 { "" } else { compact(n.to_f64()) }
+}
+fn status_text(s:State) -> str {
+    if s.mode==4 { return diagram_note(s) }
+    if s.pending==3 { return "" }
+    if s.pending==1 { return if s.waited>250 { "Loading…" } else { count_text(s) } }
+    if !s.notice.is_empty() { return s.notice.clone() }
+    if s.want==LOAD { return "Waiting for the running query…" }
+    count_text(s)
+}
+fn count_text(s:State) -> str {
+    let n=s.grid.rows.len()
+    if s.grid.names.is_empty() { return "" }
+    let time=duration(s.grid.micros)
+    if s.mode==1 { return "$n ${if n==1 { "column" } else { "columns" }}" }
+    if s.mode==2 { return "$n ${if n==1 { "index" } else { "indexes" }}" }
+    if s.mode!=0 { return "${if s.grid.more { "First " } else { "" }}${thousands(n)} ${if n==1 { "row" } else { "rows" }} in $time" }
+    if n==0 { return "No rows" }
+    let first=s.page*100+1
+    let of=""
+    if !s.grid.more { of=" of ${thousands(s.page*100+n)}" }
+    else if s.applied.is_empty() {
+        for i in 0..s.tables.len() { if s.tables[i]==s.table && !size_of(s,i).is_empty() && s.sizes[i]>(s.page*100+n).to_i64() { of=if s.counted.get_cloned(i) ?? false { " of ${thousands(s.sizes[i].to_u64())}" } else { " of about ${size_of(s,i)}" } } }
+    }
+    "${thousands(first)}–${thousands(s.page*100+n)}$of"
+}
+fn filter_height(s:State) -> f32 {
+    let rows=std.num.min(s.rules.len(),4)
+    57.0+rows.to_f32()*36.0
+}
+fn filter_bar(s:State,mut v:ui.View<Msg>) {
+    let light=s.light
+    let back=fill(light,mut v,PANEL)
+    v.col("filters",ui.Box { h:.Fixed(filter_height(s)),style:back,pad:ui.Insets.xy(12.0,8.0),gap:6.0 }) { mut v =>
+        let h=std.num.min(s.rules.len(),4).to_f32()*36.0
+        v.scroll("rules",ui.Box { h:.Fixed(h) }) { mut v =>
+            for i in 0..s.rules.len() {
+                let r=s.rules[i].clone()
+                let field=if r.field==0 { "Any column" } else { s.grid.names.get_cloned(r.field-1) ?? "Unknown" }
+                v.row_ix(i,ui.Box { gap:8.0,h:.Fixed(36.0),align:.Center }) { mut v =>
+                    menu_button(light,mut v,"field",shorten(field,28),"",RULE_FIELD,i,true)
+                    menu_button(light,mut v,"op",OPERATORS[r.op],"",RULE_OP,i,true)
+                    if r.op==9 || r.op==10 { v.space() }
+                    else { v.field("term","Value",r.value,field_style(light,mut v,30.0,ui.FACE_REGULAR,r.value.is_empty())) { move q => .Filter(i,move q) } }
+                    button(light,mut v,"remove","","close",.RemoveRule(i),2)
+                }
+            }
+        }
+        v.row("actions",ui.Box { gap:8.0,align:.Center }) { mut v =>
+            button(light,mut v,"add","Add rule","plus",.AddRule,2)
+            if s.rules.len()>1 {
+                v.row("combine",segments(light,mut v)) { mut v =>
+                    segment(light,mut v,"all","Match all",!s.any_rule,.Fixed(80.0),if s.any_rule { .Combine } else { .Nothing })
+                    segment(light,mut v,"any","Match any",s.any_rule,.Fixed(80.0),if s.any_rule { .Nothing } else { .Combine })
+                }
+            }
+            v.space()
+            button(light,mut v,"reset","Clear","",.ClearFilters)
+            button(light,mut v,"apply","Apply filters","",.Refresh,1,"↵")
+        }
+    }
+    rule(light,mut v,"after")
+}
+
+// Always in the same corner, so one press closes the panel and the next opens it.
+fn panel_button(light:bool,mut v:ui.View<Msg>,key:str,mark:str,move msg:Msg) {
+    button(light,mut v,key,"",mark,move msg,2)
+}
+// One line for each value. The chosen one opens up when it does not fit.
+fn inspector(s: State, mut v: ui.View<Msg>) {
+    let light=s.light
+    let dim=font(light,mut v,MUTED)
+    let small=font(light,mut v,MUTED,ui.FACE_MEDIUM,12.0)
+    let words=font(light,mut v,INK)
+    let medium=font(light,mut v,INK,ui.FACE_MEDIUM)
+    let soft=font(light,mut v,SOFT)
+    let plain=v.style(ui.Style { hover_bg:.Some(color(light,HOVER)),radius:6.0,clip_children:true })
+    let chosen=v.style(ui.Style { bg:.Some(color(light,HOVER)),radius:6.0,clip_children:true })
+    v.col("details",ui.Box { w:.Fixed(RIGHT),h:.Fill,style:fill(light,mut v,PAPER),pad:ui.Insets { left:12.0,right:12.0,top:9.0,bottom:12.0,specified:true },gap:8.0 }) { mut v =>
+        let on=s.selected<s.grid.rows.len()
+        v.row("head",ui.Box { h:.Fixed(30.0),align:.Center,gap:2.0,pad:ui.Insets { left:8.0,right:0.0,top:0.0,bottom:0.0,specified:true } }) { mut v =>
+            v.text_box("title",if on { record_name(s) } else { "Details" },.Fill,.Fixed(20.0),font(light,mut v,INK,ui.FACE_SEMIBOLD,15.0))
+            if on { button(light,mut v,"copy","Copy","",.Copy(1),2) }
+            panel_button(light,mut v,"hide","panel-right",.Inspector)
+        }
+        if !on { v.row("hint",ui.Box { pad:ui.Insets.xy(8.0,0.0) }) { mut v => v.text("text","Select a row to see it here.",dim) }; return }
+        v.scroll("values",ui.Box { h:.Fill }) { mut v =>
+            for j in 0..s.grid.names.len() {
+                let none=null_at(s.grid,s.selected,j)
+                let raw=s.grid.rows[s.selected][j]
+                let text=if none || raw.is_empty() { "Empty" } else { glance(s.grid,s.selected,j,0.0) }
+                let open=j==s.col && !none && (raw.len()>21 || raw.contains("\n"))
+                v.col_ix(j,ui.Box { style:if j==s.col { chosen } else { plain },pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+                    v.row("line",ui.Box { h:.Fixed(30.0),align:.Center,gap:10.0 }) { mut v =>
+                        v.text_box("name",s.grid.names[j],.Fixed(92.0),.Fixed(17.0),dim)
+                        if !open { v.text_box("value",text,.Fill,.Fixed(17.0),if none || raw.is_empty() { soft } else { words }) }
+                    }
+                    if open { v.text("whole",wrap(shorten(raw,2000),31),words); v.spacer("air",.Fill,.Fixed(8.0)) }
+                }
+                v.on_click(.Pick(s.selected,j))
+            }
+            let titled=false
+            for i in 0..s.relations.len() {
+                let r=s.relations[i].clone()
+                if s.mode!=0 { break }
+                for forward in [true,false] {
+                    if forward && r.table!=s.table || !forward && r.to_table!=s.table { continue }
+                    let here=if forward { r.column.clone() } else { r.to_column.clone() }
+                    let .Some(j)=index_of_column(s,here) else { continue }
+                    if null_at(s.grid,s.selected,j) { continue }
+                    if !titled {
+                        titled=true
+                        v.row("related",ui.Box { h:.Fixed(40.0),align:.End,pad:ui.Insets.xy(8.0,6.0) }) { mut v => v.text("text","Linked to this row",small) }
+                    }
+                    v.row("rel$i$forward",ui.Box { h:.Fixed(32.0),align:.Center,gap:8.0,style:plain,pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+                        icon(light,mut v,"icon","table",MUTED)
+                        v.text("to",if forward { r.to_table.clone() } else { r.table.clone() },medium)
+                        v.text_box("how",if forward { "" } else { "by ${r.column}" },.Fill,.Fixed(17.0),dim)
+                        icon(light,mut v,"go","right",MUTED,14.0)
+                    }
+                    v.on_click(.Follow(i,forward))
+                }
+            }
+        }
+        if s.mode==0 && primary(s).is_empty() { v.row("edit",ui.Box { pad:ui.Insets.xy(8.0,0.0) }) { mut v => v.text("text","Read-only: no primary key.",dim) } }
+    }
+}
+fn record_name(s:State) -> str {
+    let keys=primary(s)
+    let out:Vec<str>=[]
+    for j in 0..s.grid.names.len() { if keys.contains(s.grid.names[j]) { out.push(s.grid.rows[s.selected][j].clone()) } }
+    if out.is_empty() || s.mode!=0 { "Row ${thousands(s.selected+1+(if s.mode==0 { s.page*100 } else { 0 }))}" } else { "${s.table} ${std.text.join(out,", ")}" }
+}
+// Text boxes hold one line each, so long values are broken here.
+fn wrap(x:str,n:u64) -> str {
+    let out=""
+    for line in x.clone().split("\n") {
+        let left=line.clone()
+        while left.len()>n {
+            let cut=n
+            while cut>n/2 && left.byte(cut-1)!=32 { cut-=1 }
+            if cut<=n/2 { cut=n }
+            while cut>1 && !left.is_char_boundary(cut) { cut-=1 }
+            out.push(left[0..cut]); out.push("\n")
+            left=left[cut..left.len()].clone()
+        }
+        out.push(left); out.push("\n")
+    }
+    out.trim_end()
+}

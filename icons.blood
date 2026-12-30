@@ -1,0 +1,349 @@
+namespace bloodquery
+
+// Written by scripts/icons.py from Lucide 1.96.0. ISC licence, see notices/lucide.txt.
+fn draw_icon(mut c:ui.canvas.Ctx,k:f32,st:ui.canvas.StrokeStyle,name:str) {
+    if name=="table" {
+        seg(mut c,k,st,3.0,9.0,21.0,9.0)
+        seg(mut c,k,st,9.0,3.0,9.0,21.0)
+        seg(mut c,k,st,5.0,3.0,19.0,3.0)
+        c.arc(at(k,19.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,5.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,5.0,21.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,19.0,3.0,5.0)
+        c.arc(at(k,5.0,5.0),2.0*k,3.142,4.712,st)
+    }
+    else if name=="view" {
+        c.arc(at(k,2.999,12.0),1.0*k,2.786,3.497,st)
+        c.arc(at(k,12.0,15.751),10.75*k,-2.75,-0.391,st)
+        c.arc(at(k,21.001,12.0),1.0*k,-0.355,0.355,st)
+        c.arc(at(k,12.0,8.249),10.75*k,0.391,2.75,st)
+        c.arc(at(k,12.0,12.0),3.0*k,0.0,6.283,st)
+    }
+    else if name=="columns" {
+        seg(mut c,k,st,5.0,3.0,19.0,3.0)
+        c.arc(at(k,19.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,5.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,5.0,21.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,19.0,3.0,5.0)
+        c.arc(at(k,5.0,5.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,9.0,3.0,9.0,21.0)
+        seg(mut c,k,st,15.0,3.0,15.0,21.0)
+    }
+    else if name=="panel-left" {
+        seg(mut c,k,st,5.0,3.0,19.0,3.0)
+        c.arc(at(k,19.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,5.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,5.0,21.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,19.0,3.0,5.0)
+        c.arc(at(k,5.0,5.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,9.0,3.0,9.0,21.0)
+    }
+    else if name=="panel-right" {
+        seg(mut c,k,st,5.0,3.0,19.0,3.0)
+        c.arc(at(k,19.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,5.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,5.0,21.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,19.0,3.0,5.0)
+        c.arc(at(k,5.0,5.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,15.0,3.0,15.0,21.0)
+    }
+    else if name=="query" {
+        seg(mut c,k,st,7.0,11.0,9.0,9.0)
+        seg(mut c,k,st,9.0,9.0,7.0,7.0)
+        seg(mut c,k,st,11.0,13.0,15.0,13.0)
+        seg(mut c,k,st,5.0,3.0,19.0,3.0)
+        c.arc(at(k,19.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,5.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,5.0,21.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,19.0,3.0,5.0)
+        c.arc(at(k,5.0,5.0),2.0*k,3.142,4.712,st)
+    }
+    else if name=="plus" {
+        seg(mut c,k,st,5.0,12.0,19.0,12.0)
+        seg(mut c,k,st,12.0,5.0,12.0,19.0)
+    }
+    else if name=="minus" {
+        seg(mut c,k,st,5.0,12.0,19.0,12.0)
+    }
+    else if name=="close" {
+        seg(mut c,k,st,18.0,6.0,6.0,18.0)
+        seg(mut c,k,st,6.0,6.0,18.0,18.0)
+    }
+    else if name=="search" {
+        seg(mut c,k,st,21.0,21.0,16.66,16.66)
+        c.arc(at(k,11.0,11.0),8.0*k,0.0,6.283,st)
+    }
+    else if name=="down" {
+        seg(mut c,k,st,6.0,9.0,12.0,15.0)
+        seg(mut c,k,st,12.0,15.0,18.0,9.0)
+    }
+    else if name=="up" {
+        seg(mut c,k,st,18.0,15.0,12.0,9.0)
+        seg(mut c,k,st,12.0,9.0,6.0,15.0)
+    }
+    else if name=="right" {
+        seg(mut c,k,st,9.0,18.0,15.0,12.0)
+        seg(mut c,k,st,15.0,12.0,9.0,6.0)
+    }
+    else if name=="left" {
+        seg(mut c,k,st,15.0,18.0,9.0,12.0)
+        seg(mut c,k,st,9.0,12.0,15.0,6.0)
+    }
+    else if name=="moon" {
+        c.arc(at(k,11.998,12.001),9.0*k,0.054,4.658,st)
+        c.cubic_bezier(at(k,11.512,3.014),at(k,11.917,2.992),at(k,12.129,3.474),at(k,11.914,3.817),st)
+        c.arc(at(k,17.002,6.997),6.0*k,-5.271,-2.583,st)
+        c.cubic_bezier(at(k,20.182,12.085),at(k,20.526,11.87),at(k,21.007,12.081),at(k,20.985,12.486),st)
+    }
+    else if name=="sun" {
+        c.arc(at(k,12.0,12.0),4.0*k,0.0,6.283,st)
+        seg(mut c,k,st,12.0,2.0,12.0,4.0)
+        seg(mut c,k,st,12.0,20.0,12.0,22.0)
+        seg(mut c,k,st,4.93,4.93,6.34,6.34)
+        seg(mut c,k,st,17.66,17.66,19.07,19.07)
+        seg(mut c,k,st,2.0,12.0,4.0,12.0)
+        seg(mut c,k,st,20.0,12.0,22.0,12.0)
+        seg(mut c,k,st,6.34,17.66,4.93,19.07)
+        seg(mut c,k,st,19.07,4.93,17.66,6.34)
+    }
+    else if name=="filter" {
+        seg(mut c,k,st,2.0,5.0,22.0,5.0)
+        seg(mut c,k,st,6.0,12.0,18.0,12.0)
+        seg(mut c,k,st,9.0,19.0,15.0,19.0)
+    }
+    else if name=="export" {
+        seg(mut c,k,st,12.0,15.0,12.0,3.0)
+        seg(mut c,k,st,21.0,15.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,5.0,21.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,19.0,3.0,15.0)
+        seg(mut c,k,st,7.0,10.0,12.0,15.0)
+        seg(mut c,k,st,12.0,15.0,17.0,10.0)
+    }
+    else if name=="key" {
+        c.arc(at(k,4.0,18.828),2.0*k,-3.141,-2.356,st)
+        seg(mut c,k,st,2.0,18.828,2.0,21.0)
+        c.arc(at(k,3.0,21.0),1.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,22.0,6.0,22.0)
+        c.arc(at(k,6.0,21.0),1.0*k,0.0,1.571,st)
+        seg(mut c,k,st,7.0,21.0,7.0,20.0)
+        c.arc(at(k,8.0,20.0),1.0*k,3.142,4.712,st)
+        seg(mut c,k,st,8.0,19.0,9.0,19.0)
+        c.arc(at(k,9.0,18.0),1.0*k,0.0,1.571,st)
+        seg(mut c,k,st,10.0,18.0,10.0,17.0)
+        c.arc(at(k,11.0,17.0),1.0*k,3.142,4.712,st)
+        seg(mut c,k,st,11.0,16.0,11.172,16.0)
+        c.arc(at(k,11.172,14.0),2.0*k,0.785,1.571,st)
+        seg(mut c,k,st,12.586,15.414,13.4,14.6)
+        c.arc(at(k,15.538,8.462),6.5*k,-3.477,1.906,st)
+        seg(mut c,k,st,9.4,10.6,2.586,17.414)
+        c.arc(at(k,16.5,7.5),0.5*k,0.0,6.283,st)
+    }
+    else if name=="link" {
+        seg(mut c,k,st,7.0,7.0,17.0,7.0)
+        seg(mut c,k,st,17.0,7.0,17.0,17.0)
+        seg(mut c,k,st,7.0,17.0,17.0,7.0)
+    }
+    else if name=="folder" {
+        c.arc(at(k,20.0,18.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,22.0,18.0,22.0,8.0)
+        c.arc(at(k,20.0,8.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,20.0,6.0,12.1,6.0)
+        c.arc(at(k,12.08,4.0),2.0*k,1.561,2.559,st)
+        seg(mut c,k,st,10.41,5.1,9.6,3.9)
+        c.arc(at(k,7.93,5.0),2.0*k,-1.571,-0.582,st)
+        seg(mut c,k,st,7.93,3.0,4.0,3.0)
+        c.arc(at(k,4.0,5.0),2.0*k,-3.142,-1.571,st)
+        seg(mut c,k,st,2.0,5.0,2.0,18.0)
+        c.arc(at(k,4.0,18.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,4.0,20.0,20.0,20.0)
+    }
+    else if name=="check" {
+        seg(mut c,k,st,20.0,6.0,9.0,17.0)
+        seg(mut c,k,st,9.0,17.0,4.0,12.0)
+    }
+    else if name=="lock" {
+        seg(mut c,k,st,5.0,11.0,19.0,11.0)
+        c.arc(at(k,19.0,13.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,13.0,21.0,20.0)
+        c.arc(at(k,19.0,20.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,22.0,5.0,22.0)
+        c.arc(at(k,5.0,20.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,20.0,3.0,13.0)
+        c.arc(at(k,5.0,13.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,7.0,11.0,7.0,7.0)
+        c.arc(at(k,12.0,7.0),5.0*k,3.142,6.283,st)
+        seg(mut c,k,st,17.0,7.0,17.0,11.0)
+    }
+    else if name=="chart" {
+        seg(mut c,k,st,3.0,3.0,3.0,19.0)
+        c.arc(at(k,5.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,5.0,21.0,21.0,21.0)
+        seg(mut c,k,st,18.0,17.0,18.0,9.0)
+        seg(mut c,k,st,13.0,17.0,13.0,5.0)
+        seg(mut c,k,st,8.0,17.0,8.0,14.0)
+    }
+    else if name=="pin" {
+        seg(mut c,k,st,12.0,17.0,12.0,22.0)
+        c.arc(at(k,7.0,10.759),2.0*k,0.001,1.11,st)
+        seg(mut c,k,st,7.89,12.55,6.11,13.45)
+        c.arc(at(k,7.0,15.241),2.0*k,-3.141,-2.032,st)
+        seg(mut c,k,st,5.0,15.24,5.0,16.0)
+        c.arc(at(k,6.0,16.0),1.0*k,1.571,3.142,st)
+        seg(mut c,k,st,6.0,17.0,18.0,17.0)
+        c.arc(at(k,18.0,16.0),1.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,16.0,19.0,15.24)
+        c.arc(at(k,17.0,15.241),2.0*k,-1.11,-0.001,st)
+        seg(mut c,k,st,17.89,13.45,16.11,12.55)
+        c.arc(at(k,17.0,10.759),2.0*k,2.032,3.141,st)
+        seg(mut c,k,st,15.0,10.76,15.0,7.0)
+        c.arc(at(k,16.0,7.0),1.0*k,3.142,4.712,st)
+        c.arc(at(k,16.0,4.0),2.0*k,-1.571,1.571,st)
+        seg(mut c,k,st,16.0,2.0,8.0,2.0)
+        c.arc(at(k,8.0,4.0),2.0*k,-4.712,-1.571,st)
+        c.arc(at(k,8.0,7.0),1.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,9.0,7.0,9.0,10.76)
+    }
+    else if name=="refresh" {
+        c.arc(at(k,12.0,12.0),9.0*k,0.0,4.712,st)
+        c.cubic_bezier(at(k,12.0,3.0),at(k,14.52,3.0),at(k,16.93,4.0),at(k,18.74,5.74),st)
+        seg(mut c,k,st,18.74,5.74,21.0,8.0)
+        seg(mut c,k,st,21.0,3.0,21.0,8.0)
+        seg(mut c,k,st,21.0,8.0,16.0,8.0)
+    }
+    else if name=="more" {
+        c.arc(at(k,12.0,12.0),1.0*k,0.0,6.283,st)
+        c.arc(at(k,19.0,12.0),1.0*k,0.0,6.283,st)
+        c.arc(at(k,5.0,12.0),1.0*k,0.0,6.283,st)
+    }
+    else if name=="clock" {
+        c.arc(at(k,12.0,12.0),10.0*k,0.0,6.283,st)
+        seg(mut c,k,st,12.0,6.0,12.0,12.0)
+        seg(mut c,k,st,12.0,12.0,16.0,14.0)
+    }
+    else if name=="history" {
+        c.arc(at(k,12.0,12.0),9.0*k,-1.571,3.142,st)
+        c.arc(at(k,12.037,12.75),9.75*k,-2.339,-1.575,st)
+        seg(mut c,k,st,5.26,5.74,3.0,8.0)
+        seg(mut c,k,st,3.0,3.0,3.0,8.0)
+        seg(mut c,k,st,3.0,8.0,8.0,8.0)
+        seg(mut c,k,st,12.0,7.0,12.0,12.0)
+        seg(mut c,k,st,12.0,12.0,16.0,14.0)
+    }
+    else if name=="warning" {
+        seg(mut c,k,st,21.73,18.0,13.73,4.0)
+        c.arc(at(k,11.99,4.986),2.0*k,-2.626,-0.516,st)
+        seg(mut c,k,st,10.25,4.0,2.25,18.0)
+        c.arc(at(k,3.982,19.0),2.0*k,-4.721,-2.618,st)
+        seg(mut c,k,st,4.0,21.0,20.0,21.0)
+        c.arc(at(k,19.998,19.0),2.0*k,-0.524,1.57,st)
+        seg(mut c,k,st,12.0,9.0,12.0,13.0)
+        seg(mut c,k,st,12.0,17.0,12.01,17.0)
+    }
+    else if name=="database" {
+        c.cubic_bezier(at(k,21.0,5.0),at(k,21.0,6.657),at(k,16.971,8.0),at(k,12.0,8.0),st)
+        c.cubic_bezier(at(k,12.0,8.0),at(k,7.029,8.0),at(k,3.0,6.657),at(k,3.0,5.0),st)
+        c.cubic_bezier(at(k,3.0,5.0),at(k,3.0,3.343),at(k,7.029,2.0),at(k,12.0,2.0),st)
+        c.cubic_bezier(at(k,12.0,2.0),at(k,16.971,2.0),at(k,21.0,3.343),at(k,21.0,5.0),st)
+        seg(mut c,k,st,3.0,5.0,3.0,19.0)
+        c.cubic_bezier(at(k,3.0,19.0),at(k,3.0,20.657),at(k,7.029,22.0),at(k,12.0,22.0),st)
+        c.cubic_bezier(at(k,12.0,22.0),at(k,16.971,22.0),at(k,21.0,20.657),at(k,21.0,19.0),st)
+        seg(mut c,k,st,21.0,19.0,21.0,5.0)
+        c.cubic_bezier(at(k,3.0,12.0),at(k,3.0,13.657),at(k,7.029,15.0),at(k,12.0,15.0),st)
+        c.cubic_bezier(at(k,12.0,15.0),at(k,16.971,15.0),at(k,21.0,13.657),at(k,21.0,12.0),st)
+    }
+    else if name=="production" {
+        c.arc(at(k,12.0,12.0),10.0*k,0.0,6.283,st)
+        c.arc(at(k,22.5,12.0),14.5*k,-3.903,-2.381,st)
+        c.arc(at(k,1.5,12.0),14.5*k,-0.761,0.761,st)
+        seg(mut c,k,st,2.0,12.0,22.0,12.0)
+    }
+    else if name=="staging" {
+        seg(mut c,k,st,14.0,2.0,14.0,8.0)
+        c.arc(at(k,16.0,8.001),2.0*k,-3.642,-3.141,st)
+        seg(mut c,k,st,14.245,8.96,19.755,19.04)
+        c.arc(at(k,18.0,20.0),2.0*k,-0.501,1.571,st)
+        seg(mut c,k,st,18.0,22.0,6.0,22.0)
+        c.arc(at(k,6.0,20.0),2.0*k,1.571,3.642,st)
+        seg(mut c,k,st,4.245,19.04,9.755,8.96)
+        c.arc(at(k,8.0,8.001),2.0*k,0.0,0.5,st)
+        seg(mut c,k,st,10.0,8.0,10.0,2.0)
+        seg(mut c,k,st,6.453,15.0,17.547,15.0)
+        seg(mut c,k,st,8.5,2.0,15.5,2.0)
+    }
+    else if name=="local" {
+        c.arc(at(k,18.0,7.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,20.0,7.0,20.0,15.526)
+        c.arc(at(k,22.0,15.527),2.0*k,-3.606,-3.141,st)
+        seg(mut c,k,st,20.212,16.423,21.28,18.55)
+        c.arc(at(k,20.387,19.0),1.0*k,-0.467,1.578,st)
+        seg(mut c,k,st,20.38,20.0,3.62,20.0)
+        c.arc(at(k,3.613,19.0),1.0*k,1.564,3.608,st)
+        seg(mut c,k,st,2.72,18.55,3.788,16.423)
+        c.arc(at(k,2.0,15.527),2.0*k,0.0,0.465,st)
+        seg(mut c,k,st,4.0,15.526,4.0,7.0)
+        c.arc(at(k,6.0,7.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,6.0,5.0,18.0,5.0)
+        seg(mut c,k,st,20.054,15.987,3.946,15.987)
+    }
+    else if name=="expand" {
+        seg(mut c,k,st,15.0,3.0,21.0,3.0)
+        seg(mut c,k,st,21.0,3.0,21.0,9.0)
+        seg(mut c,k,st,21.0,3.0,14.0,10.0)
+        seg(mut c,k,st,3.0,21.0,10.0,14.0)
+        seg(mut c,k,st,9.0,21.0,3.0,21.0)
+        seg(mut c,k,st,3.0,21.0,3.0,15.0)
+    }
+    else if name=="shrink" {
+        seg(mut c,k,st,14.0,10.0,21.0,3.0)
+        seg(mut c,k,st,20.0,10.0,14.0,10.0)
+        seg(mut c,k,st,14.0,10.0,14.0,4.0)
+        seg(mut c,k,st,3.0,21.0,10.0,14.0)
+        seg(mut c,k,st,4.0,14.0,10.0,14.0)
+        seg(mut c,k,st,10.0,14.0,10.0,20.0)
+    }
+    else if name=="diagram" {
+        seg(mut c,k,st,5.0,3.0,9.0,3.0)
+        c.arc(at(k,9.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,11.0,5.0,11.0,9.0)
+        c.arc(at(k,9.0,9.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,9.0,11.0,5.0,11.0)
+        c.arc(at(k,5.0,9.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,3.0,9.0,3.0,5.0)
+        c.arc(at(k,5.0,5.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,7.0,11.0,7.0,15.0)
+        c.arc(at(k,9.0,15.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,9.0,17.0,13.0,17.0)
+        seg(mut c,k,st,15.0,13.0,19.0,13.0)
+        c.arc(at(k,19.0,15.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,21.0,15.0,21.0,19.0)
+        c.arc(at(k,19.0,19.0),2.0*k,0.0,1.571,st)
+        seg(mut c,k,st,19.0,21.0,15.0,21.0)
+        c.arc(at(k,15.0,19.0),2.0*k,1.571,3.142,st)
+        seg(mut c,k,st,13.0,19.0,13.0,15.0)
+        c.arc(at(k,15.0,15.0),2.0*k,3.142,4.712,st)
+    }
+    else if name=="saved" {
+        c.arc(at(k,17.0,5.0),2.0*k,-1.571,0.0,st)
+        seg(mut c,k,st,19.0,5.0,19.0,20.0)
+        c.arc(at(k,18.0,20.0),1.0*k,0.0,2.09,st)
+        seg(mut c,k,st,17.504,20.868,12.992,18.29)
+        c.arc(at(k,12.0,20.027),2.0*k,-2.09,-1.052,st)
+        seg(mut c,k,st,11.008,18.29,6.496,20.868)
+        c.arc(at(k,6.0,20.0),1.0*k,1.052,3.141,st)
+        seg(mut c,k,st,5.0,20.0,5.0,5.0)
+        c.arc(at(k,7.0,5.0),2.0*k,3.142,4.712,st)
+        seg(mut c,k,st,7.0,3.0,17.0,3.0)
+    }
+}

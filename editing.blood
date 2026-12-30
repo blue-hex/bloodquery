@@ -36,7 +36,7 @@ fn edit_cell(mut s: State,r: u64,c: u64,focus: ui.Id,mut cmds: ui.Cmds<Msg>) {
         return
     }
     s.draft=Draft { active:true,row:r,col:c,value:if null_at(s.grid,r,c) { "" } else { move old } }
-    cmds.focus(focus)
+    aim(mut cmds,focus)
 }
 fn column(s: State,name:str) -> str {
     if s.mysql { tick(name) } else { ident(name) }

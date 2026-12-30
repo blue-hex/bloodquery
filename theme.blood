@@ -1,0 +1,138 @@
+namespace bloodquery
+
+// One table per theme. Views name a role, never a colour.
+const PAPER: u64 = 0
+const PANEL: u64 = 1
+const BAR: u64 = 2
+const LINE: u64 = 3
+const INK: u64 = 4
+const MUTED: u64 = 5
+const BRAND: u64 = 6
+const TINT: u64 = 7
+const TINT_INK: u64 = 8
+const HOVER: u64 = 9
+const STRIPE: u64 = 10
+const SQL_KEYWORD: u64 = 11
+const SQL_FUNCTION: u64 = 12
+const SQL_STRING: u64 = 13
+const SQL_NUMBER: u64 = 14
+const SOFT: u64 = 15
+const OK: u64 = 16
+const RAISED: u64 = 17
+const WHITE: u64 = 18
+const BRAND_HOVER: u64 = 19
+const THUMB: u64 = 20
+const SELECTION: u64 = 21
+// The place you are, in lists and tabs. The brand colour is kept for actions and chosen data.
+const PICK: u64 = 22
+const LIGHT: [u32; 23] = [0xffffff,0xf8f6f7,0xf8f6f7,0xe9e4e6,0x1e191b,0x685e63,0xd01c37,0xfdebee,0xa3122b,0xf1edef,0xfbfafa,0xa3122b,0x2b4fb8,0x1f6b4a,0x8a4a00,0xefb4bf,0x1f6b4a,0xffffff,0xffffff,0xb3152d,0xcfc5c9,0xf9d3da,0xebe6e8]
+const DARK: [u32; 23] = [0x191617,0x201c1e,0x201c1e,0x322b2e,0xf1ecee,0xada2a7,0xd7203c,0x43161f,0xffb3c0,0x2a2326,0x1b1719,0xff8fa3,0x9db7ff,0x86d3ae,0xf0b56a,0x6e2a37,0x86d3ae,0x4c4246,0xffffff,0xea3350,0x4d4347,0x612231,0x352e31]
+const MONO: u8 = 4
+const TOP: f32 = 48.0
+const TABS: f32 = 36.0
+const TOOLBAR: f32 = 48.0
+const FOOTER: f32 = 46.0
+const STATUS: f32 = 27.0
+const RAIL: f32 = 66.0
+const LEFT: f32 = 256.0
+const RIGHT: f32 = 288.0
+const ROW: f32 = 34.0
+const HEAD: f32 = 38.0
+
+fn color(light:bool,role:u64) -> ui.Color {
+    ui.Color.from_rgb(if light { LIGHT[role] } else { DARK[role] },1.0)
+}
+fn fill(light:bool,mut v:ui.View<Msg>,role:u64) -> ui.StyleId {
+    v.style(ui.Style { bg:.Some(color(light,role)),clip_children:true })
+}
+fn font(light:bool,mut v:ui.View<Msg>,role:u64,face:u8 = ui.FACE_REGULAR,size:f32 = 13.0) -> ui.StyleId {
+    v.style(ui.Style { font:ui.Font.sized(size,face),color:.Some(color(light,role)) })
+}
+fn field_style(light:bool,mut v:ui.View<Msg>,h:f32 = 30.0,face:u8 = ui.FACE_REGULAR,empty:bool = false) -> ui.FieldSpec {
+    let st=v.style(ui.Style { bg:.Some(color(light,PAPER)),color:.Some(color(light,if empty { MUTED } else { INK })),radius:8.0,
+        border_w:1.0,border:.Some(color(light,LINE)),pad:ui.Insets.xy(10.0,3.0),font:ui.Font.sized(13.0,face) })
+    ui.FieldSpec { h:.Fixed(h),style:st }
+}
+// The hint takes the field colour, so an empty field is drawn muted.
+// A field that sits inside a drawn box, next to an icon.
+fn bare_field(light:bool,mut v:ui.View<Msg>,h:f32,size:f32 = 13.0,empty:bool = false,back:u64 = PAPER) -> ui.FieldSpec {
+    let st=v.style(ui.Style { bg:.Some(color(light,back)),color:.Some(color(light,if empty { MUTED } else { INK })),font:ui.Font.sized(size,ui.FACE_REGULAR) })
+    ui.FieldSpec { h:.Fixed(h),style:st }
+}
+fn search_box(light:bool,mut v:ui.View<Msg>,key:str,hint:str,value:str,width:ui.Sizing,send:|move str| -> Msg) {
+    let box=v.style(ui.Style { bg:.Some(color(light,HOVER)),radius:7.0,pad:ui.Insets.xy(9.0,0.0) })
+    let spec=bare_field(light,mut v,28.0,13.0,value.is_empty(),HOVER)
+    v.row(key,ui.Box { w:width,h:.Fixed(30.0),align:.Center,style:box }) { mut v =>
+        icon(light,mut v,"icon","search",MUTED)
+        v.field("field",hint,value,spec) { move x => send(move x) }
+    }
+}
+
+// kind: 0 outlined, 1 primary, 2 plain.
+fn button(light:bool,mut v:ui.View<Msg>,key:str,label:str,mark:str,move msg:Msg,kind:u64 = 0,hint:str = "") {
+    let ink=if kind==1 { WHITE } else { INK }
+    let st=v.style(ui.Style {
+        bg:.Some(if kind==1 { color(light,BRAND) } else if kind==2 { ui.Color.clear() } else { color(light,PAPER) })
+        hover_bg:.Some(color(light,if kind==1 { BRAND_HOVER } else { HOVER }))
+        border:.Some(if kind==0 { color(light,LINE) } else { ui.Color.clear() })
+        border_w:if kind==0 { 1.0 } else { 0.0 }
+        radius:7.0
+    })
+    let words=font(light,mut v,ink,ui.FACE_MEDIUM)
+    let small=font(light,mut v,if kind==1 { WHITE } else { MUTED },ui.FACE_REGULAR,11.0)
+    let w:f32=if label.is_empty() { 30.0 } else { 22.0+v.measure_text(label,ui.Font.sized(13.0,ui.FACE_MEDIUM)) }
+    if !label.is_empty() && !mark.is_empty() { w+=22.0 }
+    if !hint.is_empty() { w+=6.0+v.measure_text(hint,ui.Font.sized(11.0,ui.FACE_REGULAR)) }
+    v.row(key,ui.Box { w:.Fixed(w),h:.Fixed(30.0),align:.Center,justify:.Center,gap:6.0,style:st }) { mut v =>
+        if !mark.is_empty() { icon(light,mut v,"icon",mark,if kind==1 { WHITE } else { MUTED }) }
+        if !label.is_empty() { v.text("label",label,words) }
+        if !hint.is_empty() { v.text("hint",hint,small) }
+    }
+    v.on_click(move msg)
+}
+fn segment(light:bool,mut v:ui.View<Msg>,key:str,label:str,on:bool,width:ui.Sizing,move msg:Msg,mark:str = "") {
+    let st=v.style(ui.Style { radius:6.0,bg:.Some(if on { color(light,RAISED) } else { ui.Color.clear() }) })
+    let words=v.style(ui.Style { font:ui.Font.sized(13.0,if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }),
+        color:.Some(color(light,if on { INK } else { MUTED })),hover_color:.Some(color(light,INK)) })
+    v.row(key,ui.Box { w:width,h:.Fixed(26.0),align:.Center,justify:.Center,gap:5.0,style:st }) { mut v =>
+        if !mark.is_empty() { icon(light,mut v,"icon",mark,if on { INK } else { MUTED }) }
+        v.text("label",label,words)
+    }
+    v.on_click(move msg)
+}
+fn segments(light:bool,mut v:ui.View<Msg>) -> ui.Box {
+    ui.Box { h:.Fixed(30.0),w:.Hug,gap:2.0,style:v.style(ui.Style { bg:.Some(color(light,PICK)),radius:8.0,pad:ui.Insets.all(2.0) }) }
+}
+fn rule(light:bool,mut v:ui.View<Msg>,key:str,vertical:bool = false) {
+    let st=fill(light,mut v,LINE)
+    v.rect(key,if vertical { ui.Box { w:.Fixed(1.0),h:.Fill,style:st } } else { ui.Box { h:.Fixed(1.0),style:st } })
+}
+
+const ENV_ICONS: [str; 4] = ["","local","staging","production"]
+const ENVIRONMENTS: [str; 4] = ["","Local","Staging","Production"]
+fn env_ink(light:bool,env:u64) -> (ui.Color,ui.Color) {
+    let pair:(u32,u32)=if light { match env { 3 => (0xfff0d9,0x7f4500), 2 => (0xe4edff,0x1f479c), _ => (0xece7ea,0x5c5257) } }
+        else { match env { 3 => (0x4a3008,0xffd79a), 2 => (0x1c2f5c,0xbcd0ff), _ => (0x40363a,0xddd4d8) } }
+    (ui.Color.from_rgb(pair.0,1.0),ui.Color.from_rgb(pair.1,1.0))
+}
+fn env_tag(light:bool,mut v:ui.View<Msg>,env:u64) {
+    if env==0 || env>3 { return }
+    let (back,ink)=env_ink(light,env)
+    let st=v.style(ui.Style { bg:.Some(back),radius:5.0 })
+    let words=v.style(ui.Style { color:.Some(ink),font:ui.Font.sized(11.0,ui.FACE_MEDIUM) })
+    v.row("env",ui.Box { w:.Hug,h:.Fixed(18.0),align:.Center,style:st,pad:ui.Insets.xy(6.0,0.0) }) { mut v => v.text("name",ENVIRONMENTS[env],words) }
+}
+
+fn at(k:f32,x:f32,y:f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x*k,y*k) }
+fn seg(mut c:ui.canvas.Ctx,k:f32,st:ui.canvas.StrokeStyle,x0:f32,y0:f32,x1:f32,y1:f32) { c.line(at(k,x0,y0),at(k,x1,y1),st) }
+// Icons share a 24 unit grid and one thin, round stroke.
+fn icon(light:bool,mut v:ui.View<Msg>,key:str,name:str,role:u64,size:f32 = 16.0,over:bool = false) {
+    let k=size/24.0
+    let st=ui.canvas.StrokeStyle { width:1.7*k,ink:color(light,role) }
+    v.canvas_static(key,ui.Size { w:size,h:size }) { mut c =>
+        c.set_overlay(over)
+        if name=="play" { c.tri_solid(at(k,7.5,5.0),at(k,7.5,19.0),at(k,18.5,12.0),color(light,role),0) }
+        else if name=="stop" { c.tri_solid(at(k,7.0,7.0),at(k,7.0,17.0),at(k,17.0,17.0),color(light,role),0); c.tri_solid(at(k,7.0,7.0),at(k,17.0,7.0),at(k,17.0,17.0),color(light,role),0) }
+        else { draw_icon(mut c,k,st,name) }
+    }
+}

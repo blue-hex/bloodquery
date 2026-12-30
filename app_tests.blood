@@ -1,0 +1,419 @@
+namespace bloodquery
+
+// The whole window, driven by pointer and keyboard events, without a display.
+struct Rig { app: App, w: ui.Scene<Msg>, shell: ui.FakeShell, t: u64 = 1000000 }
+fn show(mut r:Rig) needs { Driver } { let _=r.w.step_with(r.app,mut r.shell,ui.OutlineText {},draw) }
+fn put(mut r:Rig,move ev:ui.Input) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    show(mut r)
+    r.w.input_with(mut r.app,ev,draw,receive)
+    show(mut r)
+    // Let short timers fire, such as moving focus to a field that has just appeared.
+    r.t+=3000000
+    r.w.input_with(mut r.app,.Tick { now_ns:r.t },draw,receive)
+    wait(mut r)
+}
+fn wait(mut r:Rig) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    loop {
+        let busy=false
+        for i in 0..r.app.dbs.len() {
+            if r.app.dbs[i].pending==0 { continue }
+            busy=true
+            let slot=r.app.dbs[i].slot
+            let c=ui.Cmds.new<Msg>()
+            handle(mut r.app,.Poll(slot),mut c)
+        }
+        if !busy { break }
+    }
+    r.w.invalidate()
+    show(mut r)
+}
+fn tap(mut r:Rig,k:ui.KeyIn,mods:ui.Mods = ui.Mods {}) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } { put(mut r,.Key { key:k,mods:mods }) }
+fn say(mut r:Rig,text:str) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } { put(mut r,.Commit { text:text.clone() }) }
+fn click(mut r:Rig,x:f32,y:f32) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    put(mut r,.Down { x:x,y:y })
+    put(mut r,.Up { x:x,y:y })
+}
+fn tell(mut r:Rig,move msg:Msg) needs { Driver,ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
+    let c=ui.Cmds.new<Msg>()
+    handle(mut r.app,move msg,mut c)
+    wait(mut r)
+}
+fn rig() -> Rig {
+    Rig { app:App { saving:false,links:[demo_link()] },w:ui.Scene.open<Msg>(4096,1360.0,840.0),shell:ui.FakeShell {} }
+}
+
+test "open the demo, browse, scroll, edit and switch theme with real input" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        show(mut r)
+        assert r.app.home
+        tell(mut r,.OpenLink(0))
+        assert !r.app.home && r.app.dbs.len()==1 && r.app.dbs[0].status==1
+        assert r.app.dbs[0].error.is_empty() && r.app.dbs[0].tables.len()==6
+        assert r.app.dbs[0].relations.len()>=0
+        tell(mut r,.Table(3))
+        assert r.app.dbs[0].table=="projects" && r.app.dbs[0].grid.rows.len()==100
+        // Wheel and arrows.
+        put(mut r,.Wheel { x:500.0,y:600.0,dy:72.0 })
+        assert r.app.dbs[0].vertical==72.0
+        tap(mut r,.Down)
+        assert r.app.dbs[0].selected==1
+        tap(mut r,.Right)
+        assert r.app.dbs[0].col==1
+        // A click lands on the cell under the pointer.
+        put(mut r,.Wheel { x:500.0,y:600.0,dy:-500.0 })
+        click(mut r,360.0,506.0)
+        assert r.app.dbs[0].selected==2 && r.app.dbs[0].col==1
+        // Enter edits in place, and typing goes to the cell.
+        tap(mut r,.Enter)
+        assert r.app.dbs[0].draft.active && r.app.dbs[0].draft.row==2
+        say(mut r,"X")
+        assert r.app.dbs[0].draft.value.contains("X")
+        tap(mut r,.Enter)
+        assert !r.app.dbs[0].draft.active && r.app.dbs[0].error.is_empty()
+        assert r.app.dbs[0].grid.rows[2][1].contains("X")
+        // A double click on the empty top bar resizes the window and never enters full screen.
+        click(mut r,700.0,12.0); click(mut r,700.0,12.0)
+        assert r.shell.fullscreens==0 && !r.app.grip
+        // Row counts arrive on their own, and a panel closes and opens from its corner.
+        assert r.app.dbs[0].sizes[3]==320 && r.app.dbs[0].counted[3]
+        assert !r.app.info
+        click(mut r,1341.0,66.0)
+        assert r.app.info
+        click(mut r,1333.0,72.0)
+        assert !r.app.info
+        let was=r.app.light
+        click(mut r,1333.0,24.0)
+        assert r.app.light!=was
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "type, run, stop and restore a query with the keyboard" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        tell(mut r,.OpenLink(0))
+        let cmd=ui.Mods { cmd:true }
+        tap(mut r,key(116),cmd)
+        assert r.app.dbs[0].mode==3 && r.app.dbs[0].tabs.len()==2
+        assert r.app.dbs[0].ed.focused
+        say(mut r,"select")
+        tap(mut r,.Space)
+        say(mut r,"40+2 as n")
+        assert r.app.dbs[0].sql=="select 40+2 as n"
+        tap(mut r,.Enter,cmd)
+        assert r.app.dbs[0].grid.rows[0][0]=="42"
+        tap(mut r,key(122),cmd)
+        assert r.app.dbs[0].sql.len()<16
+        tap(mut r,key(97),cmd)
+        tap(mut r,key(120),cmd)
+        assert r.app.dbs[0].sql.is_empty() && r.app.clip.starts_with("select")
+        tap(mut r,key(118),cmd)
+        assert r.app.dbs[0].sql==r.app.clip
+        // An endless query stops on request and the connection stays usable.
+        tell(mut r,.Edit("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT count(*) FROM n"))
+        let c=ui.Cmds.new<Msg>()
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].pending==3
+        std.sys.Clock.sleep(std.time.millis(30))
+        tell(mut r,.Stop)
+        assert r.app.dbs[0].error.contains("Stopped")
+        tell(mut r,.Edit("select 7"))
+        tell(mut r,.Run)
+        assert r.app.dbs[0].grid.rows[0][0]=="7"
+        // The table tab kept its place.
+        tell(mut r,.OpenTab(0))
+        assert r.app.dbs[0].mode==0 && !r.app.dbs[0].grid.rows.is_empty()
+        tap(mut r,key(119),cmd)
+        assert r.app.dbs[0].tabs.len()==1
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "two databases stay connected and answer independently" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let dir=std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let r=rig()
+        let l=Link { id:"b",name:"notes",engine:6 }
+        put_value(mut l,"file",dir.join("notes.db")?)
+        std.sys.write_text(dir.join("notes.db")?,"")?
+        r.app.links.push(move l)
+        tell(mut r,.OpenLink(0))
+        tell(mut r,.OpenLink(1))
+        assert r.app.dbs.len()==2 && r.app.at==1
+        assert r.app.dbs[1].error.is_empty() && r.app.dbs[1].status==1 && r.app.dbs[1].tables.is_empty()
+        tell(mut r,.Edit("create table note(id integer primary key, body text)"))
+        tell(mut r,.Run)
+        assert r.app.dbs[1].tables.len()==1
+        let c=ui.Cmds.new<Msg>()
+        // Both work at once.
+        tell(mut r,.Edit("select 'b' as who"))
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.Go(0),mut c)
+        handle(mut r.app,.NewQuery,mut c)
+        handle(mut r.app,.Edit("select 'a' as who"),mut c)
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].pending!=0 && r.app.dbs[1].pending!=0
+        wait(mut r)
+        assert r.app.dbs[0].grid.rows[0][0]=="a" && r.app.dbs[1].grid.rows[0][0]=="b"
+        // Jump by keyboard to a table in the other database.
+        tap(mut r,key(107),ui.Mods { cmd:true })
+        say(mut r,"note")
+        assert r.app.jump.text=="note"
+        tap(mut r,.Enter)
+        assert r.app.at==1 && r.app.dbs[1].table=="note" && !r.app.jump.on
+        tap(mut r,key(49),ui.Mods { cmd:true })
+        assert r.app.at==0
+        tell(mut r,.CloseDb(0))
+        assert r.app.dbs.len()==1 && r.app.dbs[0].link.name=="notes"
+        tell(mut r,.NewQuery)
+        tell(mut r,.Edit("select 1"))
+        tell(mut r,.Run)
+        assert r.app.dbs[0].error.is_empty()
+        tell(mut r,.CloseDb(0))
+        assert r.app.home && r.app.dbs.is_empty()
+    }
+}
+
+test "the form hides the password, tests and saves a connection" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        tell(mut r,.NewLink)
+        assert r.app.form.on && r.app.form.link.engine==2
+        tell(mut r,.FormUrl("postgres://maya:s3cret@127.0.0.1:1/store"))
+        assert r.app.form.secret=="s3cret" && !r.app.form.url.contains("s3cret")
+        tell(mut r,.FormText("password","••••••!"))
+        assert r.app.form.secret=="s3cret!"
+        tell(mut r,.FormText("password","•••"))
+        assert r.app.form.secret=="s3c"
+        assert unmask("héllo","••X•••")=="héXllo" && unmask("abc","z")=="z"
+        // Nothing listens there, so opening shows the reason and offers another try.
+        tell(mut r,.SaveLink(true))
+        assert r.app.links.len()==2 && r.app.dbs.len()==1 && r.app.dbs[0].status==2
+        assert !r.app.dbs[0].error.is_empty()
+        assert read_secret(r.app.links[1].id)=="s3c"
+        assert !std.json.encode(r.app.links[1]).contains("s3c")
+        tell(mut r,.EditLink(1))
+        assert r.app.form.on && r.app.form.secret=="s3c"
+        tell(mut r,.PickEngine(6))
+        tell(mut r,.TestLink)
+        assert r.app.form.note.contains("file")
+        tell(mut r,.CloseForm)
+        tell(mut r,.RemoveLink(1))
+        assert r.app.links.len()==2
+        tell(mut r,.RemoveSure(true))
+        assert r.app.links.len()==1 && r.app.dbs.is_empty()
+    }
+}
+
+test "guarded connections ask before writing and context filters apply" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        r.app.links[0].guard=true
+        tell(mut r,.OpenLink(0))
+        tell(mut r,.NewQuery)
+        tell(mut r,.Edit("update projects set owner='Nobody'"))
+        tell(mut r,.Run)
+        assert r.app.dbs[0].asking==1 && r.app.dbs[0].link.history.is_empty()
+        tap(mut r,.Escape)
+        assert r.app.dbs[0].asking==0 && r.app.dbs[0].link.history.is_empty()
+        tell(mut r,.Edit("select count(*) from projects where owner='Nobody'"))
+        tell(mut r,.Run)
+        assert r.app.dbs[0].asking==0 && r.app.dbs[0].grid.rows[0][0]=="0"
+        tell(mut r,.Table(3))
+        tell(mut r,.Pick(0,2))
+        tell(mut r,.Only(true))
+        assert r.app.dbs[0].applied.contains("Maya Chen")
+        for row in r.app.dbs[0].grid.rows { assert row[2]=="Maya Chen" }
+        assert r.app.dbs[0].sql.contains("WHERE") && r.app.dbs[0].sql.contains("Maya Chen")
+        tell(mut r,.ClearFilters)
+        assert !r.app.dbs[0].sql.contains("WHERE")
+        assert r.app.dbs[0].applied.is_empty() && !r.app.dbs[0].filtering
+        tell(mut r,.Copy(0))
+        assert r.app.clip=="Maya Chen"
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "folded sidebars still navigate and the front page reopens queries" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        r.app.side=false
+        let other=Link { id:"p",name:"live",engine:2,env:3 }
+        put_value(mut other,"host","db.example")
+        r.app.links.push(move other)
+        // On the front page the icons filter: All, Production, Local.
+        click(mut r,33.0,166.0)
+        assert r.app.group==1 && r.app.group_name=="Production"
+        click(mut r,33.0,116.0)
+        assert r.app.group==0
+        tell(mut r,.OpenLink(0))
+        // Inside a database, Tables opens a list and a click there opens the table.
+        click(mut r,33.0,116.0)
+        assert r.app.menu.kind==RAIL_LIST
+        click(mut r,150.0,116.0+28.0)
+        assert r.app.menu.kind==0 && r.app.dbs[0].table==r.app.dbs[0].tables[1]
+        click(mut r,33.0,166.0)
+        assert r.app.menu.kind==RAIL_LIST && r.app.menu.arg==2
+        tap(mut r,.Escape)
+        assert r.app.menu.kind==0
+        // The strip opens back into the sidebar.
+        click(mut r,33.0,75.0)
+        assert r.app.side
+        // A query from the front page opens in its database.
+        r.app.links[0].history=[Past { sql:"select 41+1",at:5,rows:1,ms:1.0,ok:true }]
+        tell(mut r,.CloseDb(0))
+        assert r.app.home && recent_queries(r.app,6).len()==1
+        tell(mut r,.Rerun(0,0))
+        assert !r.app.home && r.app.dbs[0].mode==3 && r.app.dbs[0].sql=="select 41+1"
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "a pasted address stays in its box and follows the fields" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        tell(mut r,.NewLink)
+        click(mut r,1100.0,171.0)
+        say(mut r,"postgresql://maya:orchard@db.example:6000/store")
+        assert r.app.form.url=="postgresql://maya:•••••••@db.example:6000/store"
+        assert r.app.form.secret=="orchard" && value_of(r.app.form.link,"host")=="db.example" && r.app.form.link.name=="store"
+        // Typing goes on at the end of what is shown.
+        say(mut r,"2")
+        assert value_of(r.app.form.link,"dbname")=="store2" && r.app.form.link.name=="store2" && r.app.form.secret=="orchard"
+        tap(mut r,.Backspace)
+        assert value_of(r.app.form.link,"dbname")=="store"
+        tell(mut r,.FormText("port","6001"))
+        assert r.app.form.url=="postgresql://maya:•••••••@db.example:6001/store"
+        tell(mut r,.PickEngine(25))
+        tell(mut r,.FormText("url","redis://:pw@cache.example:6379/0"))
+        assert r.app.form.secret=="pw" && value_of(r.app.form.link,"url")=="redis://cache.example:6379/0"
+    }
+}
+
+test "a table opens with its query on top and stays a table until something else runs" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        tell(mut r,.OpenLink(0))
+        // Connecting shows the first table's query with its rows underneath.
+        assert r.app.dbs[0].mode==0 && r.app.dbs[0].sql.starts_with("SELECT *\nFROM ") && !r.app.dbs[0].grid.rows.is_empty()
+        tell(mut r,.Table(3))
+        assert r.app.dbs[0].sql=="SELECT *\nFROM projects\nLIMIT 100"
+        tell(mut r,.Sort(3))
+        tell(mut r,.Page(true))
+        assert r.app.dbs[0].sql=="SELECT *\nFROM projects\nORDER BY owner\nLIMIT 100 OFFSET 100"
+        tell(mut r,.Page(false))
+        let first=r.app.dbs[0].grid.rows[0][1].clone()
+        // Running it as it stands keeps the rows editable and is remembered.
+        tell(mut r,.Run)
+        assert r.app.dbs[0].mode==0 && r.app.dbs[0].grid.rows[0][1]==first && r.app.dbs[0].link.history.len()==1
+        assert !primary(r.app.dbs[0]).is_empty()
+        // Typing goes to the editor, and the header no longer overwrites what was typed.
+        click(mut r,700.0,193.0)
+        assert r.app.dbs[0].ed.focused
+        // Return and the arrows belong to the editor now, not to the rows.
+        let before=r.app.dbs[0].sql.len()
+        tap(mut r,.Enter); tap(mut r,.Up)
+        assert !r.app.dbs[0].draft.active
+        assert r.app.dbs[0].selected==0
+        assert r.app.dbs[0].sql.len()==before+1
+        assert r.app.dbs[0].sql=="SELECT *\nFROM projects\nORDER BY owner\n\nLIMIT 100"
+        tap(mut r,key(97),ui.Mods { cmd:true })
+        say(mut r,"select id,name from projects where id<4")
+        tell(mut r,.Sort(1))
+        assert r.app.dbs[0].sql=="select id,name from projects where id<4" && r.app.dbs[0].mode==0
+        tap(mut r,.Enter,ui.Mods { cmd:true })
+        assert r.app.dbs[0].mode==3 && r.app.dbs[0].grid.rows.len()==3 && r.app.dbs[0].tabs.len()==1 && primary(r.app.dbs[0]).is_empty()
+        // Its results wait while the schema shows, and nothing runs twice.
+        tell(mut r,.Mode(1))
+        assert r.app.dbs[0].mode==1 && r.app.dbs[0].grid.rows.len()==5 && r.app.dbs[0].table=="projects"
+        tell(mut r,.Mode(2)); tell(mut r,.View(0))
+        assert r.app.dbs[0].mode==3 && r.app.dbs[0].grid.rows.len()==3 && r.app.dbs[0].link.history.len()==2
+        // The table's own query makes it a table again.
+        tell(mut r,.Edit("SELECT *\nFROM projects\nLIMIT 100")); tell(mut r,.Run)
+        assert r.app.dbs[0].mode==0 && r.app.dbs[0].grid.rows.len()==100 && !primary(r.app.dbs[0]).is_empty()
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "the plus opens another query and results can fill the page" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        tell(mut r,.OpenLink(0))
+        tell(mut r,.Table(3))
+        // Right after the only tab.
+        click(mut r,450.0,66.0)
+        assert r.app.dbs[0].tabs.len()==2 && r.app.dbs[0].mode==3 && r.app.dbs[0].sql.is_empty() && r.app.dbs[0].ed.focused
+        // A table named in the query is the one whose schema shows.
+        tell(mut r,.Edit("select * from \"users\" u")); tell(mut r,.Mode(1))
+        assert r.app.dbs[0].table=="users" && r.app.dbs[0].mode==1 && !r.app.dbs[0].grid.rows.is_empty()
+        tell(mut r,.View(0))
+        assert r.app.dbs[0].mode==3 && r.app.dbs[0].grid.names.is_empty()
+        tell(mut r,.OpenTab(0))
+        click(mut r,1303.0,357.0)
+        assert r.app.dbs[0].wide
+        // With the editor away, a click lands on the row under the pointer.
+        click(mut r,380.0,224.0)
+        assert r.app.dbs[0].selected==1 && r.app.dbs[0].col==1
+        click(mut r,1303.0,109.0)
+        assert !r.app.dbs[0].wide
+        click(mut r,380.0,507.0)
+        assert r.app.dbs[0].selected==2
+        // An empty query tab gives its place to the next table.
+        tell(mut r,.NewQuery)
+        assert r.app.dbs[0].tabs.len()==3
+        tell(mut r,.Table(5))
+        assert r.app.dbs[0].tabs.len()==3 && r.app.dbs[0].mode==0 && r.app.dbs[0].table=="users"
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "the ER diagram reads tables and keys and moves between them" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let dir=std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        std.sys.write_text(dir.join("shop.db")?,"")?
+        let r=rig()
+        let l=Link { id:"s",name:"shop",engine:6 }
+        put_value(mut l,"file",dir.join("shop.db")?)
+        r.app.links.push(move l)
+        tell(mut r,.OpenLink(1))
+        for q in ["create table customers(id integer primary key,name text)","create table orders(id integer primary key,customer_id integer references customers(id),total numeric)","create table items(id integer primary key,order_id integer references orders(id))","insert into orders values(1,null,20)"] {
+            tell(mut r,.Edit(q.clone())); tell(mut r,.Run)
+            assert r.app.dbs[0].error.is_empty()
+        }
+        tell(mut r,.Table(2))
+        assert r.app.dbs[0].table=="orders" && r.app.dbs[0].grid.rows.len()==1
+        // The last of the views beside the results.
+        click(mut r,590.0,357.0)
+        assert r.app.dbs[0].mode==4 && r.app.dbs[0].shape_read && r.app.dbs[0].error.is_empty()
+        assert r.app.dbs[0].relations.len()==2 && r.app.dbs[0].shape.len()==7
+        assert r.app.dbs[0].cards.len()==3 && r.app.dbs[0].cards[0].rows[0].key && r.app.dbs[0].cards[1].table=="customers"
+        // The canvas is 1103 by 431 from (257,382), and its middle is (808,597).
+        put(mut r,.Wheel { x:808.0,y:597.0,dy:30.0 })
+        assert r.app.dbs[0].er_y== -30.0 && r.app.dbs[0].er_zoom==0.0
+        tell(mut r,.DiagramFit)
+        // Dragging moves it, even when it starts on a card, and does not open the card.
+        put(mut r,.Down { x:808.0,y:597.0 }); put(mut r,.Move { x:850.0,y:577.0 }); put(mut r,.Move { x:858.0,y:577.0 }); put(mut r,.Up { x:858.0,y:577.0 })
+        assert r.app.dbs[0].er_x==50.0 && r.app.dbs[0].er_y== -20.0 && r.app.dbs[0].table=="orders" && !r.app.dbs[0].er_held
+        tell(mut r,.DiagramFit)
+        // Zooming keeps the spot under the pointer: customers starts 212 to the right of the middle.
+        tell(mut r,.DiagramZoom(2.0,1.0,212.0,0.0))
+        assert r.app.dbs[0].er_zoom==2.0 && r.app.dbs[0].er_x== -212.0
+        tell(mut r,.DiagramZoom(9.0,2.0,0.0,0.0))
+        assert r.app.dbs[0].er_zoom==ZOOM_IN
+        tap(mut r,key(48),ui.Mods { cmd:true })
+        assert r.app.dbs[0].er_zoom==0.0
+        // Customers is on the right. A click moves there and keeps the diagram open.
+        click(mut r,1128.0,590.0)
+        assert r.app.dbs[0].table=="customers" && r.app.dbs[0].mode==4 && r.app.dbs[0].cards.len()==2
+        assert r.app.dbs[0].sql.contains("FROM customers")
+        tell(mut r,.DiagramAll(true))
+        assert r.app.dbs[0].er_all && r.app.dbs[0].cards.len()==3
+        // Back to the results loads the table that was chosen.
+        click(mut r,304.0,357.0)
+        assert r.app.dbs[0].mode==0 && r.app.dbs[0].grid.names.len()==2 && r.app.dbs[0].error.is_empty()
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}

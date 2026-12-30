@@ -10,8 +10,7 @@
  X(char*,mysql_error,(void*)) X(unsigned,mysql_errno,(void*)) \
  X(int,mysql_set_character_set,(void*,const char*)) X(void,mysql_thread_end,(void)) X(int,mysql_thread_init,(void))
 MY_API(DECLARE)
-static void *my;
-static int load_my(void){
+static int find_my(void){
     static void *lib;
     if(!lib){
 #ifdef __APPLE__
@@ -32,6 +31,12 @@ static int load_my(void){
     MY_API(LOAD)
     return 1;
 }
+static int load_my(void){
+    lock_clients();
+    int found=find_my();
+    unlock_clients();
+    return found;
+}
 static void connect_my(void){
     void *conn=mysql_init(NULL);
     if(!conn){fail("Client initialization failed");return;}
@@ -39,7 +44,16 @@ static void connect_my(void){
     // MYSQL_OPT_CONNECT_TIMEOUT and MYSQL_READ_DEFAULT_GROUP.
     mysql_options(conn,0,&timeout);
     mysql_options(conn,5,"bloodquery");
-    if(!mysql_real_connect(conn,NULL,NULL,NULL,address,0,NULL,0) ||
+    // The form sends host, port, user, password and database split by 0x1F.
+    // A plain database name relies on the [bloodquery] client option group.
+    char *part[5]={NULL,NULL,NULL,NULL,address};
+    char *rest_of=address;
+    if(strchr(address,31))for(int i=0;i<5;i++){
+        part[i]=rest_of;
+        if(rest_of && (rest_of=strchr(rest_of,31)))*rest_of++=0;
+    }
+    for(int i=0;i<5;i++)if(part[i] && !*part[i])part[i]=NULL;
+    if(!mysql_real_connect(conn,part[0],part[2],part[3],part[4],part[1]?(unsigned)atoi(part[1]):0,NULL,0) ||
         mysql_set_character_set(conn,"utf8mb4")){
         fail(mysql_error(conn));mysql_close(conn);return;
     }

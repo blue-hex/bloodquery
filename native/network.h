@@ -5,6 +5,7 @@
  X(void*,curl_slist_append,(void*,const char*)) X(void,curl_slist_free_all,(void*)) X(const char*,curl_easy_strerror,(int))
 CURL_API(DECLARE)
 static void *curl;
+static int system_only;
 static void http_call(void){
     if(!curl){
 #ifdef __APPLE__
@@ -12,6 +13,7 @@ static void http_call(void){
 #else
         void *lib=CLIENT("","libcurl.so.4","libcurl.dll");
 #endif
+        if(!lib && system_only){fail("HTTPS is not available");return;}
         if(!lib)lib=auto_client("http");
         if(!lib)return;
         CURL_API(RESOLVE)

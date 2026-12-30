@@ -1,0 +1,1236 @@
+namespace bloodquery
+
+struct Grid {
+    names: Vec<str> = []
+    rows: Vec<Vec<str>> = []
+    nulls: Vec<bool> = []
+    types: Vec<str> = []
+    // Zero hides a column.
+    widths: Vec<f32> = []
+    numeric: Vec<bool> = []
+    micros: u64 = 0
+    more: bool = false
+}
+struct Relation { table: str, column: str, to_table: str, to_column: str }
+// What the open item needs from the connection once it is free.
+const NOTHING: u64 = 0
+const LOAD: u64 = 1
+const RUN: u64 = 2
+const EXPLAIN: u64 = 3
+const SAVE: u64 = 7
+const WRITE: u64 = 8
+// Everything one item tab owns. The open tab lives in State and its slot is hollow.
+struct Tab {
+    id: u64 = 0
+    title: str = ""
+    keep: bool = false
+    want: u64 = 0
+    grid: Grid = Grid {}
+    draft: Draft = Draft {}
+    anchors: Vec<i64> = []
+    table: str = ""
+    sql: str = ""
+    ed: Editor = Editor {}
+    rules: Vec<Rule> = [Rule {}]
+    any_rule: bool = false
+    applied: str = ""
+    horizontal: f32 = 0.0
+    vertical: f32 = 0.0
+    land_last: bool = false
+    filtering: bool = false
+    folded: bool = false
+    selected: u64 = 0
+    col: u64 = 0
+    sort: u64 = 0
+    desc: bool = false
+    page: u64 = 0
+    mode: u64 = 0
+    error: str = ""
+    notice: str = ""
+    ran: bool = false
+    // The query this table's rows came from. While the editor still says the same, the tab is a
+    // table: its cells can be edited and its header, filters and pages rewrite the query.
+    auto: str = ""
+    // Rows put aside while the schema, the indexes or the diagram is showing.
+    held: Grid = Grid {}
+    // Whether those rows came from a typed query.
+    asked: bool = false
+    chart: Chart = Chart {}
+}
+struct State {
+    slot: i32 = 0
+    link: Link = Link {}
+    // 0 connecting, 1 ready, 2 could not connect.
+    status: u64 = 1
+    // Kept in memory for reconnecting and for switching databases.
+    address: str = ""
+    // A query to open as soon as the database answers.
+    next_sql: str = ""
+    dirty: bool = false
+    // Results take the whole height, with the editor put away.
+    wide: bool = false
+    // Columns of every table, read when the diagram is first opened.
+    shape: Vec<Field> = []
+    shape_due: bool = false
+    shape_read: bool = false
+    er_all: bool = false
+    // The drawing, kept until what it shows changes. Empty means it has to be laid out again.
+    er_key: str = ""
+    cards: Vec<Card> = []
+    er_wide: f32 = 0.0
+    er_high: f32 = 0.0
+    er_x: f32 = 0.0
+    er_y: f32 = 0.0
+    // Zero fits the whole drawing.
+    er_zoom: f32 = 0.0
+    er_held: bool = false
+    er_moved: bool = false
+    er_sx: f32 = 0.0
+    er_sy: f32 = 0.0
+    // The next load was asked for with Run, so it belongs in the history.
+    log_run: bool = false
+    er_ax: f32 = 0.0
+    er_ay: f32 = 0.0
+    now: i64 = 0
+    waited: u64 = 0
+    tabs: Vec<Tab> = [Tab {}]
+    tab: u64 = 0
+    next_id: u64 = 1
+    job_tab: u64 = 0
+    title: str = ""
+    keep: bool = false
+    want: u64 = 0
+    grid: Grid = Grid {}
+    tables: Vec<str> = ["active_projects","jobs","project_user","projects","sessions","users"]
+    views: Vec<bool> = [true,false,false,false,false,false]
+    sizes: Vec<i64> = []
+    // Whether each size was counted rather than estimated by the server.
+    counted: Vec<bool> = []
+    relations: Vec<Relation> = []
+    // Read once the first table is on screen.
+    relations_due: bool = false
+    counts_due: bool = false
+    databases: Vec<str> = []
+    schemas: Vec<str> = []
+    schema: str = "public"
+    keys: Vec<str> = ["","","","id","","id"]
+    primary_keys: Vec<str> = ["[]","[\"id\"]","[\"project_id\",\"user_id\"]","[\"id\"]","[\"id\"]","[\"id\"]"]
+    draft: Draft = Draft {}
+    anchors: Vec<i64> = []
+    table: str = "projects"
+    sql: str = "SELECT * FROM projects LIMIT 100"
+    ed: Editor = Editor {}
+    search: str = ""
+    rules: Vec<Rule> = [Rule {}]
+    any_rule: bool = false
+    applied: str = ""
+    light: bool = false
+    horizontal: f32 = 0.0
+    vertical: f32 = 0.0
+    drag_offset: f32 = 0.0
+    land_last: bool = false
+    cancel_export: bool = false
+    output: ExportOptions = ExportOptions {}
+    notice: str = ""
+    filtering: bool = false
+    folded: bool = false
+    path: str = ""
+    database: str = "Demo"
+    engine: i32 = 6
+    pg: bool = false
+    mysql: bool = false
+    selected: u64 = 0
+    col: u64 = 0
+    sort: u64 = 0
+    desc: bool = false
+    page: u64 = 0
+    mode: u64 = 0
+    pane: u64 = 0
+    ran: bool = false
+    // The query this table's rows came from. While the editor still says the same, the tab is a
+    // table: its cells can be edited and its header, filters and pages rewrite the query.
+    auto: str = ""
+    // Rows put aside while the schema, the indexes or the diagram is showing.
+    held: Grid = Grid {}
+    // Whether those rows came from a typed query.
+    asked: bool = false
+    chart: Chart = Chart {}
+    split: f32 = 200.0
+    // Worker results: idle, grid, catalog, SQL, databases, refresh, edit, export, relations.
+    pending: u64 = 0
+    opening: i32 = 0
+    // A statement waiting for a yes: 0 nothing, 1 the query, 2 the cell edit.
+    asking: u64 = 0
+    exporting: bool = false
+    copied: Option<str> = .None
+    paste: bool = false
+    error: str = ""
+}
+fn cell(i: u64, mut buf: Vec<u8>) -> str needs { Driver } {
+    let cap = buf.len()
+    let n = Driver.read(i, mut buf.items.slice_mut(0,cap))
+    if n > cap {
+        buf = Vec.filled(n, 0)
+        let _ = Driver.read(i, mut buf.items.slice_mut(0,n))
+    }
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? "[binary]"
+}
+fn shorten(x:str,n:u64) -> str {
+    if x.len()<=n { return x.clone() }
+    let i=n
+    while i>0 && !x.is_char_boundary(i) { i-=1 }
+    x[0..i].clone()
+}
+fn number(x:str) -> Option<f64> {
+    if x.is_empty() || !(digit(x.byte(0)) || x.byte(0)==45 || x.byte(0)==46) { return .None }
+    let n:Option<f64> = try std.num.parse_f64(x)
+    n
+}
+// Size columns to their content once, so scrolling never shifts them.
+fn fit(mut g:Grid) {
+    let w=g.names.len()
+    for j in 0..w {
+        let longest=g.names[j].len()+3
+        let numbers:u64=0
+        let others=false
+        for i in 0..std.num.min(g.rows.len(),60) {
+            if g.nulls.get_cloned(i*w+j) ?? false { continue }
+            longest=std.num.max(longest,g.rows[i][j].len())
+            if number(g.rows[i][j]) is .Some(_) { numbers+=1 } else { others=true }
+        }
+        let kind=g.types.get_cloned(j) ?? ""
+        // Ids and exact times are shortened on screen. The details panel and copying have them whole.
+        let width=if kind.contains("uuid") { 132.0 } else { (if kind.contains("time") { std.num.min(longest,19) } else { longest }).to_f32()*7.4+28.0 }
+        g.widths.push(if width<72.0 { 72.0 } else if width>280.0 { 280.0 } else { width })
+        g.numeric.push(numbers>0 && !others)
+    }
+}
+fn result(paged: bool) -> Grid needs { Driver } {
+    let g = Grid { micros: Driver.info(2) }
+    let w = Driver.info(0)
+    let h = Driver.info(1)
+    let buf = Vec.filled<u8>(512,0)
+    for j in 0..w {
+        g.names.push(cell(j+1, mut buf))
+        g.types.push(column_type(j))
+    }
+    g.more = Driver.info(3)!=0 || (paged && h>100)
+    let count = if paged && h>100 { 100 } else { h }
+    for i in 0..count {
+        let row: Vec<str> = []
+        for j in 0..w {
+            row.push(cell(1+(i+1)*w+j, mut buf))
+            g.nulls.push(Driver.is_null((i+1)*w+j)!=0)
+        }
+        g.rows.push(move row)
+    }
+    fit(mut g)
+    move g
+}
+fn column_type(j:u64) -> str needs { Driver } {
+    let buf=Vec.filled<u8>(64,0)
+    let n=Driver.column_type(j,mut buf.items.slice_mut(0,64))
+    if n>64 { return "" }
+    std.text.ascii_lower_str(std.text.from_utf8_slice(buf.view_of()[0..n]) ?? "")
+}
+fn ident(x: str) -> str {
+    let escaped = x.replace("\"", "\"\"")
+    "\"$escaped\""
+}
+fn literal(x: str) -> str { "'${x.replace("'", "''")}'" }
+priv fn catalog(pg: bool, mysql: bool = false, schema: str = "public") -> str {
+    if mysql { return "SELECT t.table_name,'',COALESCE((SELECT JSON_ARRAYAGG(k.column_name) FROM information_schema.key_column_usage k WHERE k.table_schema=t.table_schema AND k.table_name=t.table_name AND k.constraint_name='PRIMARY'),'[]'),IF(t.table_type LIKE '%VIEW%','view','table'),COALESCE(t.table_rows,'') FROM information_schema.tables t WHERE t.table_schema=DATABASE() ORDER BY 1" }
+    if pg { "SELECT t.table_name,'',COALESCE((SELECT json_agg(k.column_name)::text FROM information_schema.key_column_usage k JOIN information_schema.table_constraints p USING(constraint_catalog,constraint_schema,constraint_name,table_schema,table_name) WHERE p.constraint_type='PRIMARY KEY' AND k.table_schema=t.table_schema AND k.table_name=t.table_name),'[]'),CASE WHEN t.table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END,COALESCE((SELECT c.reltuples::bigint::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=t.table_schema AND c.relname=t.table_name),'') FROM information_schema.tables t WHERE t.table_schema=${literal(schema)} ORDER BY 1" }
+    else {
+        "SELECT m.name,coalesce((SELECT p.name FROM pragma_table_info(m.name) p WHERE p.pk=1 AND p.cid=0 AND upper(p.type)='INTEGER' AND NOT EXISTS (SELECT 1 FROM pragma_table_info(m.name) k WHERE k.pk>1) AND NOT EXISTS (SELECT 1 FROM pragma_index_list(m.name) i WHERE i.origin='pk')),''),(SELECT json_group_array(c.name) FROM pragma_table_info(m.name) c WHERE c.pk>0),m.type FROM sqlite_schema m WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name"
+    }
+}
+fn tick(x: str) -> str {
+    let quoted = x.replace("`","``")
+    "`$quoted`"
+}
+fn mysql_pattern(value: str) -> str {
+    let out = "0x25"
+    for i in 0..value.len() { std.text.push_hex_u64(mut out,value.byte(i).to_u64(),2) }
+    out.push("25")
+    move out
+}
+fn target(s: State) -> str {
+    if s.mysql { return tick(s.table) }
+    if !s.pg { return ident(s.table) }
+    "${if s.schema=="public" { "public" } else { ident(s.schema) }}.${ident(s.table)}"
+}
+// Seek only on a verified leading SQLite INTEGER PRIMARY KEY.
+fn seek_key(s: State) -> str {
+    if s.pg || s.mysql || s.sort!=0 || s.filtering || s.mode!=0 { return "" }
+    for i in 0..s.tables.len() {
+        if s.tables[i]==s.table { return s.keys.get_cloned(i) ?? "" }
+    }
+    ""
+}
+fn statement(s: State) -> str {
+    if s.engine>=13 {
+        return command(s,if s.mode==1 { "structure" } else if s.mode==2 { "index" } else { "data" })
+    }
+    if s.mode==2 && s.engine==10 { return "SELECT * FROM svv_table_info WHERE schema='public' AND \"table\"=${literal(s.table)}" }
+    let name = literal(s.table)
+    if s.mode == 1 {
+        if s.mysql { return "SHOW FULL COLUMNS FROM ${target(s)}" }
+        if s.pg { return "SELECT column_name,data_type,is_nullable,column_default FROM information_schema.columns WHERE table_schema=${literal(s.schema)} AND table_name=$name ORDER BY ordinal_position" }
+        return "PRAGMA table_info($name)"
+    }
+    if s.mode == 2 {
+        if s.mysql { return "SHOW INDEX FROM ${target(s)}" }
+        if s.pg { return "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname=${literal(s.schema)} AND tablename=$name" }
+        return "PRAGMA index_list($name)"
+    }
+    let q = "SELECT * FROM ${target(s)}"
+    let key = seek_key(s)
+    if !key.is_empty() && s.page==s.anchors.len() {
+        if s.page>0 { q.push(" WHERE ${ident(key)} > ${s.anchors[s.page-1]}") }
+        q.push(" ORDER BY ${ident(key)} LIMIT 101")
+        return move q
+    }
+    if s.filtering { q.push(s.applied) }
+    if s.sort > 0 {
+        q.push(" ORDER BY ${s.sort}")
+        if s.desc { q.push(" DESC") }
+    }
+    q.push(" LIMIT 101 OFFSET ${s.page * 100}")
+    move q
+}
+fn relations_sql(s:State) -> str {
+    if s.engine>=13 || s.engine==10 { return "" }
+    if s.mysql { return "SELECT table_name,column_name,referenced_table_name,referenced_column_name FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND referenced_table_name IS NOT NULL ORDER BY 1,2" }
+    if s.pg { return "SELECT t.relname,a.attname,r.relname,b.attname FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_class r ON r.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1] JOIN pg_attribute b ON b.attrelid=r.oid AND b.attnum=c.confkey[1] WHERE c.contype='f' AND array_length(c.conkey,1)=1 AND n.nspname=${literal(s.schema)} ORDER BY 1,2" }
+    "SELECT m.name,f.\"from\",f.\"table\",coalesce(f.\"to\",(SELECT p.name FROM pragma_table_info(f.\"table\") p WHERE p.pk=1)) FROM sqlite_schema m,pragma_foreign_key_list(m.name) f WHERE m.type='table' ORDER BY 1,2"
+}
+
+// Small tables are counted; the server's own estimate is kept for big ones. Tables the server
+// has never analysed have no estimate at all, so those are counted up to a larger size.
+fn counts_sql(s:State) -> str {
+    if s.mysql || s.engine==10 || (s.engine>=13 && s.engine!=16) { return "" }
+    if s.pg {
+        return "SELECT c.relname,substring(query_to_xml(format('SELECT count(*) AS c FROM %I.%I',n.nspname,c.relname),false,true,'')::text from '<c>([0-9]+)</c>') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=${literal(s.schema)} AND c.relkind='r' AND has_table_privilege(c.oid,'SELECT') AND pg_relation_size(c.oid)<CASE WHEN c.reltuples<0 THEN 134217728 ELSE 16777216 END ORDER BY pg_relation_size(c.oid) LIMIT 400"
+    }
+    let parts:Vec<str>=[]
+    for i in 0..s.tables.len() {
+        if (s.views.get_cloned(i) ?? false) || parts.len()>=300 { continue }
+        parts.push("SELECT ${literal(s.tables[i])},(SELECT count(*) FROM (SELECT 1 FROM ${ident(s.tables[i])} LIMIT $COUNT_LIMIT))")
+    }
+    std.text.join(parts," UNION ALL ")
+}
+const COUNT_LIMIT: i64 = 1000000
+// Work nobody asked for, which gives way to anything the user does.
+fn behind(s:State) -> bool { s.pending>=8 && s.pending<=10 }
+
+// ---- Item tabs
+fn exchange(mut s:State,mut t:Tab) {
+    std.mem.swap(mut s.title,mut t.title)
+    std.mem.swap(mut s.keep,mut t.keep)
+    std.mem.swap(mut s.want,mut t.want)
+    std.mem.swap(mut s.grid,mut t.grid)
+    std.mem.swap(mut s.draft,mut t.draft)
+    std.mem.swap(mut s.anchors,mut t.anchors)
+    std.mem.swap(mut s.table,mut t.table)
+    std.mem.swap(mut s.sql,mut t.sql)
+    std.mem.swap(mut s.ed,mut t.ed)
+    std.mem.swap(mut s.rules,mut t.rules)
+    std.mem.swap(mut s.any_rule,mut t.any_rule)
+    std.mem.swap(mut s.applied,mut t.applied)
+    std.mem.swap(mut s.horizontal,mut t.horizontal)
+    std.mem.swap(mut s.vertical,mut t.vertical)
+    std.mem.swap(mut s.land_last,mut t.land_last)
+    std.mem.swap(mut s.filtering,mut t.filtering)
+    std.mem.swap(mut s.folded,mut t.folded)
+    std.mem.swap(mut s.selected,mut t.selected)
+    std.mem.swap(mut s.col,mut t.col)
+    std.mem.swap(mut s.sort,mut t.sort)
+    std.mem.swap(mut s.desc,mut t.desc)
+    std.mem.swap(mut s.page,mut t.page)
+    std.mem.swap(mut s.mode,mut t.mode)
+    std.mem.swap(mut s.error,mut t.error)
+    std.mem.swap(mut s.notice,mut t.notice)
+    std.mem.swap(mut s.ran,mut t.ran)
+    std.mem.swap(mut s.chart,mut t.chart)
+    std.mem.swap(mut s.auto,mut t.auto)
+    std.mem.swap(mut s.held,mut t.held)
+    std.mem.swap(mut s.asked,mut t.asked)
+}
+fn show_tab(mut s:State,i:u64) {
+    if i==s.tab || i>=s.tabs.len() { return }
+    let tabs=std.mem.replace(mut s.tabs,[])
+    exchange(mut s,mut tabs[s.tab])
+    exchange(mut s,mut tabs[i])
+    s.tabs=move tabs
+    s.tab=i
+    s.asking=0
+}
+fn add_tab(mut s:State,move t:Tab) {
+    t.id=s.next_id
+    s.next_id+=1
+    s.tabs.push(move t)
+    show_tab(mut s,s.tabs.len()-1)
+}
+fn tab_of(s:State,id:u64) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].id==id { return .Some(i) } }
+    .None
+}
+fn drop_tab(mut s:State,i:u64) {
+    if i>=s.tabs.len() { return }
+    if s.tabs.len()==1 { add_tab(mut s,Tab { mode:3,keep:true }) }
+    if i==s.tab { show_tab(mut s,if i+1<s.tabs.len() { i+1 } else { i-1 }) }
+    let _=s.tabs.remove(i) ?? Tab {}
+    if s.tab>i { s.tab-=1 }
+}
+fn tab_table(s:State,i:u64) -> str { if i==s.tab { s.table.clone() } else { s.tabs[i].table.clone() } }
+// A tab whose rows come from what was typed, not from a table that was opened.
+fn typed(s:State) -> bool { s.mode==3 || s.asked }
+fn tab_typed(s:State,i:u64) -> bool { if i==s.tab { typed(s) } else { s.tabs[i].mode==3 || s.tabs[i].asked } }
+fn tab_name(s:State,i:u64) -> str {
+    let title=if i==s.tab { s.title.clone() } else { s.tabs[i].title.clone() }
+    if !title.is_empty() { return move title }
+    if !tab_typed(s,i) { return tab_table(s,i) }
+    let n:u64=0
+    for j in 0..i+1 { if tab_typed(s,j) { n+=1 } }
+    if n==1 { "Query" } else { "Query $n" }
+}
+// Open tables are reused. A tab that was only looked at makes room for the next table.
+fn open_table(mut s:State,i:u64,mut cmds:ui.Cmds<Msg>,fresh:bool = false) needs { Driver } {
+    if i>=s.tables.len() { return }
+    let name=s.tables[i].clone()
+    if !typed(s) && s.table==name && !fresh { s.keep=true; return }
+    if !fresh {
+        for j in 0..s.tabs.len() {
+            if j!=s.tab && !tab_typed(s,j) && s.tabs[j].table==name { show_tab(mut s,j); wake(mut s,mut cmds); return }
+        }
+    }
+    // An empty query tab, or a table that was only looked at, makes room.
+    let empty=s.mode==3 && s.sql.trim().is_empty() && !s.ran
+    if !empty && (s.keep || typed(s) || s.sql!=s.auto || s.draft.active) || fresh { add_tab(mut s,Tab { table:move name }) }
+    else {
+        s.table=move name
+        s.title=""; s.mode=0; s.keep=false; s.grid=Grid {}; s.held=Grid {}; s.asked=false; s.error=""; s.chart=Chart {}
+        s.sql=""; s.auto=""
+        reset_view(mut s)
+    }
+    load_grid(mut s,mut cmds)
+}
+fn plain_name(s:State,x:str) -> str {
+    let simple=!x.is_empty() && !keyword(x) && !digit(x.byte(0))
+    for i in 0..x.len() { let c=x.byte(i); if !(c==95 || c>=97 && c<=122 || digit(c)) { simple=false } }
+    if simple { x.clone() } else { column(s,x) }
+}
+// The query behind the rows on screen, written the way a person would.
+fn table_query(s:State) -> str {
+    // These are browsed by name; there is no query text to show for it.
+    if s.table.is_empty() || (s.engine>=24 && s.engine<=27) { return "" }
+    if s.engine>=13 { return initial_query(s) }
+    let q="SELECT *\nFROM "
+    if s.pg && s.schema!="public" { q.push("${plain_name(s,s.schema)}.") }
+    q.push(plain_name(s,s.table))
+    if s.mode==0 && s.filtering && !s.applied.is_empty() { q.push("\n${s.applied.trim()}") }
+    if s.mode==0 && s.sort>0 && s.sort<=s.grid.names.len() { q.push("\nORDER BY ${plain_name(s,s.grid.names[s.sort-1])}${if s.desc { " DESC" } else { "" }}") }
+    q.push("\nLIMIT 100")
+    if s.mode==0 && s.page>0 { q.push(" OFFSET ${s.page*100}") }
+    move q
+}
+// Keeps the editor in step with the table, unless something else was typed there.
+fn sync_query(mut s:State) {
+    let q=table_query(s)
+    if s.sql==s.auto && s.sql!=q {
+        s.sql=q.clone()
+        s.ed=Editor { focused:s.ed.focused }
+        place(mut s.ed,s.sql.len(),false)
+    }
+    s.auto=move q
+}
+fn untouched(s:State) -> bool {
+    !s.auto.is_empty() && s.sql.trim()==s.auto.trim() && selected_text(s.sql,s.ed).trim().is_empty()
+}
+fn point_at(mut s:State,name:str) {
+    s.table=name.clone()
+    if typed(s) { s.auto=table_query(s); return }
+    s.title=""; s.held=Grid {}
+    reset_view(mut s)
+    let shown=s.sql==s.auto
+    s.auto=table_query(s)
+    if shown { s.sql=s.auto.clone(); s.ed=Editor {}; place(mut s.ed,s.sql.len(),false) }
+}
+// The first table a query names, for showing its schema.
+fn table_in(s:State,q:str) -> Option<u64> {
+    for t in tokens(q) {
+        let lead=" ${upper(q[t.start..t.end].clone())} "
+        if t.kind!=KEYWORD || !" FROM JOIN INTO UPDATE TABLE ".contains(lead) { continue }
+        let i=t.end
+        while i<q.len() && space_byte(q.byte(i)) { i+=1 }
+        let word=""
+        while i<q.len() {
+            let b=q.byte(i)
+            if b==46 { word="" }
+            else if b==34 || b==96 || b==91 || b==93 {}
+            else if word_byte(b) || b==36 || b==45 { let end=i+1; while end<q.len() && !q.is_char_boundary(end) { end+=1 }; word.push(q[i..end]); i=end; continue }
+            else { break }
+            i+=1
+        }
+        let name=std.text.ascii_lower_str(word)
+        for j in 0..s.tables.len() { if std.text.ascii_lower_str(s.tables[j])==name { return .Some(j) } }
+    }
+    .None
+}
+fn running_here(s:State) -> bool {
+    s.want==RUN || s.want==EXPLAIN || (s.pending==3 && s.tab<s.tabs.len() && s.tabs[s.tab].id==s.job_tab)
+}
+fn show_rows(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if s.mode==0 || s.mode==3 { return }
+    s.mode=if s.asked { 3 } else { 0 }
+    s.asked=false; s.error=""
+    s.grid=std.mem.replace(mut s.held,Grid {})
+    s.selected=0; s.col=0; s.vertical=0.0; s.horizontal=0.0
+    if s.want==LOAD { s.want=NOTHING }
+    if s.mode==0 && (s.grid.names.is_empty() || s.pending==1) { load_grid(mut s,mut cmds) }
+}
+// Schema, indexes and diagram take the place of the rows, which wait underneath.
+fn show_other(mut s:State,i:u64,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if s.mode==i { return }
+    if running_here(s) { s.notice="Wait for the query, or stop it."; return }
+    if s.mode==0 || s.mode==3 {
+        s.asked=s.mode==3
+        let g=std.mem.replace(mut s.grid,Grid {})
+        // Rows on their way out of date are read again.
+        s.held=if s.mode==0 && (s.pending==1 || s.want==LOAD) { Grid {} } else { move g }
+        if s.asked { if table_in(s,s.sql) is .Some(j) { let name=s.tables[j].clone(); point_at(mut s,name) } }
+    }
+    s.grid=Grid {}; s.error=""; s.mode=i
+    s.selected=0; s.col=0; s.vertical=0.0; s.horizontal=0.0
+    if i==4 {
+        let _=Driver.pinch()
+        s.want=NOTHING
+        s.er_x=0.0; s.er_y=0.0; s.er_zoom=0.0
+        if !s.shape_read { s.shape_due=true; wake(mut s,mut cmds) }
+    }
+    else if !s.table.is_empty() { load_grid(mut s,mut cmds) }
+}
+fn open_query(mut s:State,move sql:str,title:str = "") {
+    s.wide=false
+    // An untouched query tab is reused.
+    if s.mode==3 && s.sql.trim().is_empty() && !s.ran { s.sql=move sql; s.title=title.clone() }
+    else { add_tab(mut s,Tab { mode:3,keep:true,sql:move sql,title:title.clone() }) }
+    place(mut s.ed,s.sql.len(),false)
+}
+
+// ---- Talking to the driver
+fn submit(mut s: State, mut cmds: ui.Cmds<Msg>, kind: u64, mode: i32, sql: str) needs { Driver } {
+    s.pending = kind
+    s.error = ""
+    s.waited=0
+    s.job_tab=if s.tab<s.tabs.len() { s.tabs[s.tab].id } else { 0 }
+    let path=if kind==2 { s.path.clone() } else { "" }
+    if (mode==10 || (mode==7 && s.engine==10) || (mode==0 && s.engine==10 && kind==5)) {
+        Driver.start(native_mode(mode),path,"SELECT table_name FROM information_schema.tables WHERE table_schema='public' ORDER BY 1")
+    } else if kind==6 { Driver.start(if s.engine>=13 { 0 } else { -1 },"",sql) }
+    else if mode>=13 { Driver.start(mode,path,"") }
+    else if mode==0 && s.engine>=13 && kind!=1 {
+        Driver.start(0,"",command(s,if kind==5 { "catalog" } else { "query" },sql))
+    } else { Driver.start(native_mode(mode), path, sql) }
+    cmds.after(std.time.millis(3), .Poll(s.slot))
+}
+fn load_grid(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
+    if s.mode>=3 { s.want=NOTHING; return }
+    if s.mode==0 { sync_query(mut s) }
+    if s.pending!=0 {
+        s.want=LOAD
+        // The newest choice wins. Workers lose their connection when stopped, so those finish.
+        if (s.pending==1 || behind(s)) && s.engine<13 { let _=Driver.cancel() }
+        return
+    }
+    s.want=NOTHING
+    let q = statement(s)
+    submit(mut s, mut cmds, 1, 0, q)
+}
+fn connect(mut s:State,mut cmds:ui.Cmds<Msg>,mode:i32) needs { Driver } {
+    s.status=0
+    s.opening=mode
+    s.path=s.address.clone()
+    submit(mut s,mut cmds,2,mode,catalog(pg_wire(mode),mode==8 || mode==9,s.schema))
+    s.path=""
+}
+fn text_to_run(s:State) -> str {
+    let picked=selected_text(s.sql,s.ed)
+    if !picked.trim().is_empty() { return move picked }
+    let all=upper(s.sql)
+    let block=all.contains("CREATE") && (all.contains("TRIGGER") || all.contains("FUNCTION") || all.contains("PROCEDURE"))
+    if s.engine>=24 || block { return s.sql.trim().clone() }
+    statement_at(s.sql,s.ed.caret)
+}
+fn run_query(mut s:State,mut cmds:ui.Cmds<Msg>,explain:bool) needs { Driver } {
+    let q=text_to_run(s)
+    if q.is_empty() { s.error="Type a query first."; return }
+    if s.pending!=0 {
+        s.want=if explain { EXPLAIN } else { RUN }
+        if (s.pending==1 || behind(s)) && s.engine<13 { let _=Driver.cancel() }
+        return
+    }
+    s.want=NOTHING
+    reset_view(mut s)
+    s.ran=true
+    if s.mode!=3 {
+        s.mode=3; s.asked=false; s.keep=true
+        s.grid=Grid {}; s.held=Grid {}
+        s.auto=table_query(s)
+    }
+    if explain { q=if s.pg || s.mysql || s.engine>=13 { "EXPLAIN $q" } else { "EXPLAIN QUERY PLAN $q" } }
+    submit(mut s,mut cmds,3,0,q)
+}
+fn wake(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if s.pending!=0 || s.status!=1 { return }
+    if s.want==LOAD { load_grid(mut s,mut cmds) }
+    else if s.want==SAVE { s.want=NOTHING; save_cell(mut s,mut cmds) }
+    else if s.want==WRITE { s.want=NOTHING; if s.exporting { begin_export(mut s,mut cmds) } }
+    else if s.want==RUN || s.want==EXPLAIN { run_query(mut s,mut cmds,s.want==EXPLAIN) }
+    else if s.relations_due {
+        s.relations_due=false
+        let q=relations_sql(s)
+        // Background work must not clear what the open tab is saying.
+        let said=s.error.clone()
+        if !q.is_empty() { submit(mut s,mut cmds,8,0,q); s.error=move said } else { wake(mut s,mut cmds) }
+    }
+    else if s.shape_due {
+        s.shape_due=false
+        let q=columns_sql(s)
+        let said=s.error.clone()
+        submit(mut s,mut cmds,10,0,q); s.error=move said
+    }
+    else if s.counts_due {
+        s.counts_due=false
+        let q=counts_sql(s)
+        let said=s.error.clone()
+        if !q.is_empty() { submit(mut s,mut cmds,9,0,q); s.error=move said }
+    }
+}
+fn reset_view(mut s: State) {
+    s.sort = 0
+    s.anchors.clear()
+    s.page = 0
+    s.horizontal=0.0
+    s.vertical=0.0
+    s.land_last=false
+    s.applied=""
+    s.rules=[Rule {}]
+    s.any_rule=false
+    s.filtering = false
+    s.folded = false
+    s.selected = 0
+    s.col = 0
+}
+fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
+    if s.pending==0 { return }
+    if Driver.ready() == 0 {
+        // Quick answers feel instant and slow ones do not keep the processor busy.
+        let pause:i64=if s.waited<200 { 4 } else if s.waited<2000 { 16 } else { 60 }
+        s.waited+=pause.to_u64()
+        cmds.after(std.time.millis(pause), .Poll(s.slot))
+        return
+    }
+    let back=if s.tab<s.tabs.len() { s.tabs[s.tab].id } else { 0 }
+    let home=tab_of(s,s.job_tab)
+    let own=s.pending==1 || s.pending==3 || s.pending==6
+    if home is .Some(i) { if own { show_tab(mut s,i) } }
+    else if own {
+        // The tab was closed while it waited.
+        s.pending=0
+        wake(mut s,mut cmds)
+        return
+    }
+    settle(mut s,mut cmds)
+    if tab_of(s,back) is .Some(i) { if own { show_tab(mut s,i) } }
+    wake(mut s,mut cmds)
+}
+fn remember_query(mut s:State,q:str,ok:bool) {
+    s.link.history.push(Past { sql:shorten(q,8000),at:s.now,ms:s.grid.micros.to_f64()/1000.0,rows:s.grid.rows.len(),ok:ok })
+    if s.link.history.len()>100 { let _=s.link.history.remove(0) ?? Past {} }
+    s.dirty=true
+}
+fn settle(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
+    let k = s.pending
+    s.pending = 0
+    let buf = Vec.filled<u8>(2048,0)
+    let failed=cell(0, mut buf)
+    if k==7 { s.error=move failed; export_page(mut s,mut cmds); return }
+    // Another view was chosen while this one loaded.
+    if k==1 && (s.want==LOAD || s.mode>=3) { return }
+    if k==8 || k==10 { s.er_key="" }
+    if k==8 {
+        if failed.is_empty() {
+            s.relations.clear()
+            for row in result(false).rows {
+                s.relations.push(Relation { table:row[0].clone(),column:row[1].clone(),to_table:row[2].clone(),to_column:row[3].clone() })
+            }
+        }
+        return
+    }
+    if k==10 {
+        if !failed.is_empty() { s.shape_due=s.want!=NOTHING; s.shape_read = !s.shape_due; return }
+        s.shape=[]
+        for row in result(false).rows {
+            s.shape.push(Field { table:row[0].clone(),name:row[1].clone(),kind:row.get_cloned(2) ?? "",key:!(row.get_cloned(3) ?? "").is_empty() })
+        }
+        s.shape_read=true
+        return
+    }
+    if k==9 {
+        if !failed.is_empty() { s.counts_due=s.want!=NOTHING; return }
+        for row in result(false).rows {
+            let n:Option<i64> = try std.num.parse_i64(row.get_cloned(1) ?? "")
+            for i in 0..s.tables.len() {
+                if s.tables[i]==row[0] && i<s.sizes.len() { if n is .Some(x) { s.sizes[i]=x; s.counted[i]=x<COUNT_LIMIT || s.pg } }
+            }
+        }
+        return
+    }
+    s.error=move failed
+    if !s.error.is_empty() {
+        if k==2 { if s.opening!=7 && s.tables.is_empty() { s.status=2 } else { s.status=1 }; return }
+        if k==1 && s.mode==0 && s.log_run { s.log_run=false; let q=s.auto.clone(); remember_query(mut s,q,false) }
+        if k==1 && s.mode==0 && s.filtering {
+            // Keep the column list available to correct a rejected expression.
+            s.grid.rows.clear(); s.grid.nulls.clear(); s.grid.more=false
+            s.selected=0; s.vertical=0.0; s.land_last=false
+            return
+        }
+        if k==1 || k==3 { s.grid = Grid {}; if s.mode==0 || s.mode==3 { reset_view(mut s) } }
+        if k==3 { let q=text_to_run(s); remember_query(mut s,q,false) }
+        return
+    }
+    if k==6 {
+        s.selected=s.draft.row
+        s.draft=Draft {}
+        s.notice="Saved"
+        load_grid(mut s,mut cmds)
+        return
+    }
+    let g = result(k == 1 && s.mode == 0)
+    if k==4 {
+        s.databases.clear()
+        s.schemas.clear()
+        for row in g.rows {
+            if (row.get_cloned(1) ?? "")=="schema" { s.schemas.push(row[0].clone()) } else { s.databases.push(row[0].clone()) }
+        }
+        return
+    }
+    if k == 2 || k == 5 { list_objects(mut s,g,k==2,mut cmds); return }
+    if g.names==s.grid.names { g.widths=std.mem.replace(mut s.grid.widths,[]) }
+    s.grid = move g
+    for i in 0..s.rules.len() {
+        if s.rules[i].column.is_empty() { continue }
+        for j in 0..s.grid.names.len() { if s.grid.names[j]==s.rules[i].column { s.rules[i].field=j+1 } }
+        s.rules[i].column=""
+    }
+    if s.land_last && !s.grid.rows.is_empty() { s.selected=s.grid.rows.len()-1; s.vertical=100.0*ROW }
+    s.land_last=false
+    if !s.grid.rows.is_empty() && s.selected>=s.grid.rows.len() { s.selected=0 }
+    if k==1 && s.mode==0 {
+        s.chart=suggest(s.grid,s.chart)
+        if s.log_run { s.log_run=false; let q=s.auto.clone(); remember_query(mut s,q,true) }
+    }
+    if k == 3 {
+        let q=text_to_run(s)
+        remember_query(mut s,q,true)
+        s.chart=suggest(s.grid,s.chart)
+        if s.grid.names.is_empty() {
+            s.notice="Done in ${duration(s.grid.micros)}"
+            if !reads_only(q) { submit(mut s, mut cmds, 5, 0, catalog(s.pg,s.mysql,s.schema)) }
+        }
+    }
+}
+fn list_objects(mut s:State,g:Grid,opened:bool,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    let fresh=s.status!=1
+    if opened {
+        if s.opening!=7 { s.engine = if s.opening==3 || s.opening==1 { 6 } else { s.opening } }
+        s.mysql = s.engine==8 || s.engine==9
+        s.pg = pg_wire(s.engine)
+        s.status=1
+        s.link.used=s.now
+        s.dirty=true
+    }
+    s.tables.clear(); s.keys.clear(); s.primary_keys.clear(); s.views.clear(); s.sizes.clear(); s.counted.clear()
+    for row in g.rows {
+        s.tables.push(row[0].clone())
+        s.keys.push(row.get_cloned(1) ?? "")
+        s.primary_keys.push(row.get_cloned(2) ?? "[]")
+        s.views.push((row.get_cloned(3) ?? "")=="view")
+        let size:Option<i64> = try std.num.parse_i64(row.get_cloned(4) ?? "")
+        s.sizes.push(size ?? -1)
+        s.counted.push(false)
+    }
+    s.relations_due=true; s.counts_due=true
+    s.shape_read=false; s.shape_due=s.mode==4; s.er_key=""
+    let first=opened && (fresh || s.opening==7 || s.tabs.is_empty())
+    if first && !(fresh && s.tabs.len()>1) {
+        s.tabs=[Tab { id:s.next_id }]
+        s.next_id+=1
+        s.tab=0
+        s.grid=Grid {}; s.mode=0; s.title=""; s.keep=false; s.ran=false; s.want=NOTHING; s.draft=Draft {}; s.ed=Editor {}
+        s.auto=""; s.held=Grid {}; s.asked=false; s.chart=Chart {}
+        reset_view(mut s)
+        s.table=s.tables.get_cloned(0) ?? ""
+        for i in 0..s.tables.len() { if s.link.pins.contains(s.tables[i]) { s.table=s.tables[i].clone(); break } }
+        s.sql=initial_query(s)
+        if !s.next_sql.is_empty() {
+            s.sql=s.next_sql.clone(); s.next_sql=""
+            s.table=""; s.mode=3; s.keep=true
+            place(mut s.ed,s.sql.len(),false)
+            return
+        }
+        // Metered services are never read until asked.
+        if s.table.is_empty() || (s.engine>=13 && s.engine!=16) { s.table=""; s.mode=3; s.keep=true; return }
+        s.sql=""
+        load_grid(mut s,mut cmds)
+        return
+    }
+    if opened && !s.next_sql.is_empty() { let q=s.next_sql.clone(); s.next_sql=""; open_query(mut s,move q) }
+    if s.mode>=3 { return }
+    if !s.tables.contains(s.table) { s.grid=Grid {}; s.error="${s.table} no longer exists."; return }
+    load_grid(mut s,mut cmds)
+}
+fn duration(micros:u64) -> str {
+    if micros<1000 { "$micros µs" } else if micros<10000 { "${std.text.fmt_f64_fixed(micros.to_f64()/1000.0,1)} ms" }
+    else if micros<1000000 { "${micros/1000} ms" } else { "${std.text.fmt_f64_fixed(micros.to_f64()/1000000.0,2)} s" }
+}
+
+// ---- Messages
+// These never touch the connection, so they work while a query runs.
+fn free(mut s:State,move msg:Msg,mut cmds:ui.Cmds<Msg>) -> Option<Msg> needs { Driver } {
+    match move msg {
+        .Nothing => .None
+        .Pan(dx,dy,w,n) => { pan_grid(mut s,dx,dy,w,n); .None }
+        .ScrollTo(horizontal,ev,limit,thumb) => { drag_grid(mut s,horizontal,ev,limit,thumb); .None }
+        .Widen(j,ev) => { widen(mut s,j,ev); .None }
+        .Split(ev) => {
+            if ev.kind is .Start { s.drag_offset=s.split-ev.y }
+            else if !(ev.kind is .Cancel) { s.split=std.num.max<f32>(96.0,std.num.min<f32>(ev.y+s.drag_offset,640.0)) }
+            .None
+        }
+        .Edit(x) => { s.sql=move x; s.ed=Editor {}; .None }
+        .Editor(act,rows,cols) => { edit_text(mut s,move act,rows,cols,mut cmds); .None }
+        .Search(x) => { s.search=move x; .None }
+        .Pane(i) => { s.pane=i; s.search=""; .None }
+        .NewQuery => { s.wide=false; add_tab(mut s,Tab { mode:3,keep:true }); .None }
+        .OpenTab(i) => { if i==s.tab { s.keep=true } else { show_tab(mut s,i); wake(mut s,mut cmds) }; .None }
+        .NextTab(next) => {
+            let n=s.tabs.len()
+            if n>1 { show_tab(mut s,if next { (s.tab+1)%n } else { (s.tab+n-1)%n }); wake(mut s,mut cmds) }
+            .None
+        }
+        .CloseTab(i) => {
+            if i<s.tabs.len() {
+                let busy=(s.pending==1 || s.pending==3) && s.tabs[i].id==s.job_tab && s.engine<13
+                if busy { let _=Driver.cancel() }
+                drop_tab(mut s,i)
+                wake(mut s,mut cmds)
+            }
+            .None
+        }
+        .Table(i) => { open_table(mut s,i,mut cmds); .None }
+        .TableTab(i) => { open_table(mut s,i,mut cmds,true); .None }
+        .Follow(i,forward) => { follow(mut s,i,forward,mut cmds); .None }
+        .Pin(i) => {
+            if i<s.tables.len() {
+                let name=s.tables[i].clone()
+                let at:Option<u64>=.None
+                for j in 0..s.link.pins.len() { if s.link.pins[j]==name { at=.Some(j) } }
+                if at is .Some(j) { let _=s.link.pins.remove(j) ?? "" } else { s.link.pins.push(move name) }
+                s.dirty=true
+            }
+            .None
+        }
+        .Fold => { s.folded = !s.folded; .None }
+        .View(i) => { s.chart.view=i; show_rows(mut s,mut cmds); .None }
+        .Expand => { s.wide = !s.wide; .None }
+        .DiagramAll(all) => { s.er_all=all; s.er_x=0.0; s.er_y=0.0; s.er_zoom=0.0; .None }
+        .DiagramTo(name) => {
+            s.er_held=false
+            if name!=s.table && !s.draft.active { point_at(mut s,name) }
+            if !s.er_all { s.er_x=0.0; s.er_y=0.0; s.er_zoom=0.0 }
+            .None
+        }
+        .DiagramGrab(on,x,y) => { s.er_held=on; s.er_moved=false; s.er_ax=x; s.er_ay=y; s.er_sx=x; s.er_sy=y; .None }
+        .DiagramPull(x,y,mx,my) => {
+            // A small slip is still a click.
+            let dx=x-s.er_sx
+            let dy=y-s.er_sy
+            if !s.er_moved && dx*dx+dy*dy<16.0 { return .None }
+            s.er_moved=true
+            s.er_x=within(s.er_x+x-s.er_ax,mx); s.er_y=within(s.er_y+y-s.er_ay,my)
+            s.er_ax=x; s.er_ay=y
+            .None
+        }
+        .DiagramPan(dx,dy,mx,my) => { s.er_x=within(s.er_x-dx,mx); s.er_y=within(s.er_y-dy,my); .None }
+        .DiagramZoom(to,from,x,y) => { zoom_diagram(mut s,to,from,x,y); .None }
+        .DiagramPinch(from,x,y) => { let by=Driver.pinch().to_f32()/1000.0; zoom_diagram(mut s,from*by,from,x,y); .None }
+        .DiagramFit => { s.er_x=0.0; s.er_y=0.0; s.er_zoom=0.0; .None }
+        .ChartKind(i) => { s.chart.kind=i; .None }
+        .ChartX(i) => { s.chart.x=i; .None }
+        .ChartY(i) => { s.chart.y=i; .None }
+        .HideCol(j) => {
+            let shown:u64=0
+            for w in s.grid.widths { if w>0.0 { shown+=1 } }
+            if j<s.grid.widths.len() {
+                if s.grid.widths[j]<=0.0 { s.grid.widths[j]=150.0 } else if shown>1 { s.grid.widths[j]=0.0 }
+            }
+            .None
+        }
+        .ShowCols => { s.grid.widths.clear(); s.grid.numeric.clear(); fit(mut s.grid); .None }
+        .Copy(what) => { s.copied=.Some(copy_text(s,what)); .None }
+        .Forget(i) => { if i<s.link.saved.len() { let _=s.link.saved.remove(i) ?? Saved {}; s.dirty=true }; .None }
+        .ClearHistory => { s.link.history.clear(); s.dirty=true; .None }
+        .Save(name) => {
+            if s.sql.trim().is_empty() { return .None }
+            s.title=if name.trim().is_empty() { shorten(s.sql.trim(),40) } else { name.trim().clone() }
+            s.keep=true
+            let found=false
+            for i in 0..s.link.saved.len() {
+                if s.link.saved[i].name==s.title { s.link.saved[i].sql=s.sql.clone(); found=true }
+            }
+            if !found { s.link.saved.push(Saved { name:s.title.clone(),sql:s.sql.clone() }) }
+            s.notice="Saved"
+            s.dirty=true
+            .None
+        }
+        .Recall(i) => { if i<s.link.history.len() { let q=s.link.history[i].sql.clone(); open_query(mut s,move q) }; .None }
+        .Reuse(i) => {
+            if i<s.link.saved.len() {
+                let q=s.link.saved[i].clone()
+                for j in 0..s.tabs.len() {
+                    if tab_typed(s,j) && tab_name(s,j)==q.name { show_tab(mut s,j); wake(mut s,mut cmds); return .None }
+                }
+                open_query(mut s,q.sql.clone(),q.name)
+            }
+            .None
+        }
+        .NewTable => { open_query(mut s,"CREATE TABLE items (\n    id INTEGER PRIMARY KEY,\n    name TEXT\n)"); .None }
+        .Tidy => {
+            if s.engine<24 && !s.sql.trim().is_empty() {
+                let q=format_sql(s.sql)
+                s.ed.anchor=0; s.ed.caret=s.sql.len()
+                insert(mut s.sql,mut s.ed,q)
+            }
+            .None
+        }
+        .Stop => {
+            if s.want!=NOTHING { s.want=NOTHING }
+            if s.pending!=0 && Driver.cancel()==0 { s.notice="${engine_name(s.engine)} cannot stop a running query." }
+            .None
+        }
+        other => .Some(move other)
+    }
+}
+fn copy_text(s:State,what:u64) -> str {
+    let w=s.grid.names.len()
+    if s.selected>=s.grid.rows.len() || w==0 { return "" }
+    if what==0 { return s.grid.rows[s.selected][std.num.min(s.col,w-1)].clone() }
+    let out=""
+    if what==2 { out.push(std.text.join(s.grid.names,"\t")); out.push("\n") }
+    let first=if what==1 { s.selected } else { 0 }
+    let end=if what==1 { s.selected+1 } else { s.grid.rows.len() }
+    for i in first..end {
+        if i>first { out.push("\n") }
+        for j in 0..w {
+            if j>0 { out.push("\t") }
+            if !null_at(s.grid,i,j) { out.push(s.grid.rows[i][j].replace("\t"," ").replace("\n"," ")) }
+        }
+    }
+    move out
+}
+fn index_of_column(s:State,name:str) -> Option<u64> {
+    for j in 0..s.grid.names.len() { if s.grid.names[j]==name { return .Some(j) } }
+    .None
+}
+// Open the rows on the other side of a foreign key.
+fn follow(mut s:State,i:u64,forward:bool,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if i>=s.relations.len() || s.selected>=s.grid.rows.len() { return }
+    let r=s.relations[i].clone()
+    let here=if forward { r.column.clone() } else { r.to_column.clone() }
+    let table=if forward { r.to_table.clone() } else { r.table.clone() }
+    let col=if forward { r.to_column.clone() } else { r.column.clone() }
+    let .Some(j)=index_of_column(s,here) else { return }
+    if null_at(s.grid,s.selected,j) { return }
+    let rule=Rule { field:1,op:1,value:s.grid.rows[s.selected][j].clone(),column:col.clone() }
+    let applied=" WHERE ${predicate(s,col,rule)}"
+    add_tab(mut s,Tab { table:move table,keep:true,filtering:true,folded:true,rules:[move rule],applied:move applied })
+    load_grid(mut s,mut cmds)
+}
+fn edit_text(mut s:State,move act:EditAct,rows:u64,cols:u64,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    let view=rows.to_f32()*LINE_H
+    match move act {
+        .Wheel(dx,dy) => {
+            let all=(line_number(s.sql,s.sql.len())+1).to_f32()*LINE_H+LINE_H
+            s.ed.top=bound(s.ed.top+dy,all-view)
+            s.ed.left=if s.ed.left+dx<0.0 { 0.0 } else { std.num.min<f32>(s.ed.left+dx,8000.0) }
+            return
+        }
+        .Type(x) => insert(mut s.sql,mut s.ed,x.replace("\r\n","\n").replace("\t","    "),x.len()<5)
+        .Press(line,col,clicks,extend) => {
+            let at=byte_at_column(s.sql,start_of_line(s.sql,line),col)
+            if clicks==2 { select_word(s.sql,mut s.ed,at) }
+            else if clicks>=3 {
+                place(mut s.ed,line_start(s.sql,at),false)
+                s.ed.caret=std.num.min(line_end(s.sql,at)+1,s.sql.len())
+            } else { place(mut s.ed,at,extend); s.ed.sweeping=true }
+            return
+        }
+        .Lift => { s.ed.sweeping=false; return }
+        .Focus(on) => { s.ed.focused=on; s.ed.sweeping=false; return }
+        .Sweep(line,col) => { let at=byte_at_column(s.sql,start_of_line(s.sql,line),col); place(mut s.ed,at,true) }
+        .Key(key,mods) => {
+            if key is .Tab { if s.ed.caret!=s.ed.anchor || mods.shift { edit_lines(mut s.sql,mut s.ed,if mods.shift { 1 } else { 0 }) } else { insert(mut s.sql,mut s.ed,"    ") } }
+            else if key is .Enter { new_line(mut s.sql,mut s.ed) }
+            else if key is .Space { insert(mut s.sql,mut s.ed," ",true) }
+            else if key is .Up || key is .Down {
+                let down=key is .Down
+                if mods.cmd { place(mut s.ed,if down { s.sql.len() } else { 0 },mods.shift) }
+                else { move_line(s.sql,mut s.ed,down,1,mods.shift) }
+            }
+            else if key is .PageUp || key is .PageDown { move_line(s.sql,mut s.ed,key is .PageDown,std.num.max(rows,1),mods.shift) }
+            else if mods.cmd && key==(ui.KeyIn.Char { ch:47 }) { edit_lines(mut s.sql,mut s.ed,2) }
+            else {
+                match ui.edit_key(key,mods) {
+                    .Move { unit,right,extend } => {
+                        let (a,b)=selection(s.ed)
+                        // An arrow without shift collapses a selection to its edge.
+                        if a!=b && !extend && unit is .Grapheme { place(mut s.ed,if right { b } else { a },false) }
+                        else { let at=target_of(s.sql,s.ed.caret,unit,right); place(mut s.ed,at,extend) }
+                    }
+                    .Delete { unit,right } => erase(mut s.sql,mut s.ed,unit,right)
+                    .SelectAll => { place(mut s.ed,0,false); s.ed.caret=s.sql.len(); return }
+                    .Copy => { let x=selected_text(s.sql,s.ed); if !x.is_empty() { s.copied=.Some(move x) }; return }
+                    .Cut => { let x=selected_text(s.sql,s.ed); if !x.is_empty() { s.copied=.Some(move x); insert(mut s.sql,mut s.ed,"") } }
+                    .Paste => { s.paste=true; return }
+                    .Undo => step_history(mut s.sql,mut s.ed,false)
+                    .Redo => step_history(mut s.sql,mut s.ed,true)
+                    .Pass => {}
+                }
+            }
+        }
+    }
+    // Keep the caret in view.
+    let y=line_number(s.sql,s.ed.caret).to_f32()*LINE_H
+    if y<s.ed.top { s.ed.top=y }
+    if y+LINE_H>s.ed.top+view { s.ed.top=y+LINE_H-view }
+    let x=column_of(s.sql,line_start(s.sql,s.ed.caret),s.ed.caret).to_f32()
+    if x<s.ed.left { s.ed.left=x }
+    if cols>4 && x>s.ed.left+cols.to_f32()-3.0 { s.ed.left=x-cols.to_f32()+3.0 }
+}
+fn start_of_line(q:str,line:u64) -> u64 {
+    let i:u64=0
+    for _n in 0..line {
+        let end=line_end(q,i)
+        if end>=q.len() { return i }
+        i=end+1
+    }
+    i
+}
+// Filter by the picked cell, or by everything but its value.
+fn only(mut s:State,same:bool,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if s.mode!=0 || s.engine>=13 || s.selected>=s.grid.rows.len() || s.col>=s.grid.names.len() { return }
+    let empty=null_at(s.grid,s.selected,s.col)
+    let rule=Rule { field:s.col+1,op:if empty { if same { 9 } else { 10 } } else if same { 1 } else { 2 },value:s.grid.rows[s.selected][s.col].clone() }
+    if !s.filtering { s.filtering=true; s.folded=true; s.rules=[] }
+    else if s.applied.is_empty() { s.rules=[] }
+    s.rules.push(move rule)
+    apply_filters(mut s,mut cmds)
+}
+fn apply_filters(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    s.applied=conditions(s)
+    s.keep=true
+    s.selected=0; s.vertical=0.0; s.anchors.clear(); s.page=0
+    load_grid(mut s,mut cmds)
+}
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver } {
+    if msg is .Poll(_) { finish(mut s, mut cmds); return }
+    if s.pending==7 { if msg is .CancelExport { s.cancel_export=true }; return }
+    let rest=free(mut s,move msg,mut cmds)
+    let .Some(msg)=move rest else { return }
+    if msg is .Answer(yes) {
+        let what=s.asking
+        s.asking=0
+        if !yes { return }
+        if what==1 { run_query(mut s,mut cmds,false) }
+        if what==2 { save_cell(mut s,mut cmds) }
+        return
+    }
+    if s.asking!=0 { return }
+    s.notice=""
+    if s.exporting {
+        match move msg {
+            .Format(i) => {
+                if s.output.format!=i { s.path=""; s.error="" }
+                s.output.format=i
+            }
+            .Scope(i) => s.output.scope=i
+            .Headers => s.output.headers = !s.output.headers
+            .Protect => s.output.protect = !s.output.protect
+            .Path(x) => s.path = move x
+            .WriteExport => { if behind(s) { s.want=WRITE; if s.engine<13 { let _=Driver.cancel() } } else if s.pending==0 { begin_export(mut s,mut cmds) } else { s.error="Wait for the running query to finish." } }
+            .CancelExport => { s.exporting=false; s.path=""; s.error="" }
+            _ => {}
+        }
+        return
+    }
+    if s.draft.active {
+        if !s.draft.clear_value && !null_at(s.grid,s.draft.row,s.draft.col)
+            && s.draft.value==s.grid.rows[s.draft.row][s.draft.col] {
+            if msg is .ApplyCell { s.draft=Draft {}; s.error=""; return }
+            if !(msg is .DraftText(_) | .NullCell | .DiscardCell) { s.draft=Draft {} }
+        }
+    }
+    if s.draft.active {
+        match move msg {
+            .DraftText(x) => { s.draft.value=move x; s.draft.clear_value=false }
+            .NullCell => s.draft.clear_value = !s.draft.clear_value
+            .DiscardCell => { s.draft=Draft {}; s.error="" }
+            .ApplyCell => {
+                if edit_command(s).is_empty() { s.error="No reliable primary key for this row."; return }
+                if s.pending!=0 { s.error="Wait for the running query to finish."; return }
+                if s.link.guard { s.asking=2 } else { save_cell(mut s,mut cmds) }
+            }
+            _ => s.error="Save or discard the pending edit first."
+        }
+        return
+    }
+    match move msg {
+        .Filter(i,x) => if i<s.rules.len() { s.rules[i].value=move x }
+        .RuleSet(i,op,j) => if i<s.rules.len() { if op { s.rules[i].op=j } else { s.rules[i].field=j } }
+        .AddRule => { s.folded=false; s.rules.push(Rule {}) }
+        .RemoveRule(i) => {
+            if i<s.rules.len() { let _=s.rules.remove(i) ?? Rule {} }
+            if s.rules.is_empty() { s.rules.push(Rule {}) }
+        }
+        .Only(same) => only(mut s,same,mut cmds)
+        .Combine => s.any_rule = !s.any_rule
+        .ClearFilters => {
+            s.rules=[Rule {}]; s.any_rule=false; s.filtering=false; s.folded=false
+            s.applied=""; s.vertical=0.0; s.selected=0; s.page=0; s.anchors.clear()
+            load_grid(mut s,mut cmds)
+        }
+        .Export => {
+            if s.grid.names.is_empty() { s.error="Run a query or open a table first."; return }
+            s.exporting=true; s.error=""; s.path=""; s.output=ExportOptions {}
+            if typed(s) { s.output.scope=2 }
+        }
+        .MoveRow(next,n) => {
+            if s.grid.rows.is_empty() { return }
+            if move_selection(mut s,next,n) { cmds.send(.Page(next)) }
+        }
+        .MoveCol(next,w) => move_column(mut s,next,w)
+        .Select(i) => if i<s.grid.rows.len() { s.selected = i }
+        .Pick(i,j) => if i<s.grid.rows.len() && j<s.grid.names.len() { s.selected=i; s.col=j }
+        .Databases => {
+            if s.pending!=0 || s.engine>=13 { return }
+            if s.mysql { submit(mut s,mut cmds,4,0,"SELECT schema_name,'database' FROM information_schema.schemata ORDER BY 1") }
+            else if s.pg { submit(mut s,mut cmds,4,0,"SELECT nspname,'schema' FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' AND nspname<>'information_schema' UNION ALL SELECT datname,'database' FROM pg_database WHERE datallowconn ORDER BY 2 DESC,1") }
+        }
+        .Schema(i) => {
+            if s.pending!=0 || i>=s.schemas.len() { return }
+            s.schema=s.schemas[i].clone()
+            s.opening=7
+            let q=catalog(s.pg,s.mysql,s.schema)
+            submit(mut s,mut cmds,5,0,q)
+        }
+        .Switch(i) => {
+            if s.pending!=0 || i>=s.databases.len() { return }
+            s.database=s.databases[i].clone()
+            s.schema="public"
+            if s.mysql {
+                let at=index_of(s.address,"\u{1f}",true) ?? 0
+                s.address="${s.address[0..at]}\u{1f}${s.database}"
+                s.opening=7
+                s.path=s.address.clone()
+                submit(mut s,mut cmds,2,s.engine,catalog(false,true))
+            } else {
+                s.opening=7
+                s.path=s.database.clone()
+                submit(mut s,mut cmds,2,7,catalog(true))
+            }
+            s.path=""
+        }
+        .Reconnect => {
+            if s.pending!=0 { return }
+            let mode=if s.engine==6 && s.link.engine==1 { 1 } else { s.engine }
+            connect(mut s,mut cmds,mode)
+        }
+        .Mode(i) => if i==0 || i==3 { show_rows(mut s,mut cmds) } else { show_other(mut s,i,mut cmds) }
+        .Sort(i) => {
+            if s.mode != 0 || s.engine>=23 { return }
+            s.keep=true
+            s.vertical=0.0; s.selected=0
+            s.desc = s.sort == i && !s.desc
+            s.sort = i
+            s.anchors.clear()
+            s.page = 0
+            load_grid(mut s, mut cmds)
+        }
+        .Page(next) => {
+            // Page keys come from the rows on screen, so wait for those.
+            if s.mode!=0 || s.pending==1 || s.want==LOAD { return }
+            if next && s.grid.more {
+                if !seek_key(s).is_empty() && s.page==s.anchors.len() {
+                    let parsed: Option<i64> = try std.num.parse_i64(s.grid.rows[99][0])
+                    if parsed is .Some(id) { s.anchors.push(id) }
+                }
+                s.page += 1
+            }
+            else if !next && s.page > 0 {
+                s.page -= 1
+                if s.anchors.len()>s.page { let _ = s.anchors.pop() ?? 0 }
+            }
+            else { return }
+            s.selected=0; s.vertical=0.0
+            load_grid(mut s, mut cmds)
+        }
+        .Filters => {
+            s.filtering = !s.filtering
+            s.folded=false
+            if !s.filtering {
+                s.applied=""; s.anchors.clear(); s.page=0; s.selected=0; s.vertical=0.0
+                load_grid(mut s, mut cmds)
+            }
+        }
+        .Refresh => {
+            if s.filtering && s.mode==0 { apply_filters(mut s,mut cmds) }
+            else if behind(s) { load_grid(mut s,mut cmds) }
+            else if s.pending==0 {
+                let q = catalog(s.pg,s.mysql,s.schema)
+                s.opening=0
+                submit(mut s, mut cmds, 5, 0, q)
+            }
+        }
+        .StartCell(r,c,id) => edit_cell(mut s,r,c,id,mut cmds)
+        .NewRow => {
+            let q=if s.mysql { "INSERT INTO ${target(s)} () VALUES ()" } else { "INSERT INTO ${target(s)} DEFAULT VALUES" }
+            let names:Vec<str>=[]
+            for n in s.grid.names { names.push(column(s,n)) }
+            if !names.is_empty() { q="INSERT INTO ${target(s)} (${std.text.join(names,", ")})\nVALUES (${std.text.join(Vec.filled<str>(names.len(),"NULL"),", ")})" }
+            open_query(mut s,move q)
+        }
+        .Run => {
+            if s.status!=1 { return }
+            if untouched(s) {
+                // Still the table's own query, so its rows stay editable.
+                if typed(s) { reset_view(mut s) }
+                s.mode=0; s.asked=false; s.held=Grid {}; s.log_run=true
+                load_grid(mut s,mut cmds)
+                return
+            }
+            if s.link.guard && !reads_only(text_to_run(s)) && !text_to_run(s).is_empty() { s.asking=1; return }
+            run_query(mut s,mut cmds,false)
+        }
+        .Explain => { if s.status==1 { run_query(mut s,mut cmds,true) } }
+        _ => {}
+    }
+}
+fn save_cell(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    let q=edit_command(s)
+    if behind(s) { s.want=SAVE; if s.engine<13 { let _=Driver.cancel() }; return }
+    if s.pending==0 && !q.is_empty() { s.keep=true; submit(mut s,mut cmds,6,0,q) }
+}

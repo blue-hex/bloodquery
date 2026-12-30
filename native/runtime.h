@@ -84,6 +84,7 @@ void bq_flush(const char *msg,size_t n){
 #define RESOLVE(t,n,a) n=(t(*)a)symbol(lib,#n);if(!n){fail("Missing client symbol: " #n);return;}
 #include "database.h"
 #include "network.h"
+#include "update.h"
 int32_t bq_call(int32_t op){
     reset_response();
     if(*error)return -1;
@@ -93,6 +94,9 @@ int32_t bq_call(int32_t op){
         case 3: http_call();break;
         case 4: redis_call();break;
         case 5: mongo_call();break;
+        // Looking for updates never downloads a client library.
+        case 7: system_only=1;http_call();system_only=0;break;
+        case 8: update_call();break;
         case 6:
 #ifdef _WIN32
             Sleep(250);
