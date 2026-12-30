@@ -191,6 +191,8 @@ fn read_url(mut l:Link,mut secret:str,text:str) -> bool {
     put_value(mut l,"user",move user)
     if l.name.is_empty() { l.name=db.clone() }
     put_value(mut l,if pg_wire(code) { "dbname" } else { "database" },move db)
+    // An address without one asks for the default, not for what the last address had.
+    if pg_wire(code) { put_value(mut l,"sslmode","") }
     for part in options.split("&") {
         if part.starts_with("sslmode=") { put_value(mut l,"sslmode",part[8..part.len()].clone()) }
     }
@@ -214,23 +216,45 @@ fn url_password(x:str) -> Option<(u64,u64)> {
     let .Some(colon)=index_of(x[from..from+at],":") else { return .None }
     .Some((from+colon+1,from+at))
 }
+fn replace_url(mut l:Link,mut secret:str,raw:str) -> bool {
+    let fresh=l.clone()
+    let found=""
+    fresh.values=[]
+    if !read_url(mut fresh,mut found,raw) { return false }
+    l=move fresh
+    secret=move found
+    true
+}
+// The server a password goes to, without its port.
+fn host_of(l:Link,secret:str) -> str {
+    let x=value_of(l,"host")
+    if x.is_empty() { x=if secret_key(l.engine)=="uri" { secret.clone() } else { value_of(l,"url") } }
+    if index_of(x,"://") is .Some(i) { x=x[i+3..x.len()].clone() }
+    for end in ["/","?","#"] { if index_of(x,end) is .Some(i) { x=x[0..i].clone() } }
+    if index_of(x,"@",true) is .Some(i) { x=x[i+1..x.len()].clone() }
+    if !x.contains(",") && !x.ends_with("]") { if index_of(x,":",true) is .Some(i) { x=x[0..i].clone() } }
+    std.text.ascii_lower_str(x.trim())
+}
 // Fills the form from an address and returns the address with its password hidden, or nothing
-// when the text is not an address yet. Bullets stand for the password already known.
+// when the text is not an address yet. Bullets stand for the password already known. An address
+// without them is a whole new one: nothing is carried over, so an old password cannot follow.
 fn paste_url(mut l:Link,mut secret:str,text:str) -> Option<str> {
     let raw=text.trim().clone()
     let .Some((from,to))=url_password(raw) else {
         // Half-edited: bullets are not part of a real address.
         if raw.contains("•") { return .None }
-        if !read_url(mut l,mut secret,raw) { return .None }
-        return .Some(if l.engine==24 { "" } else { raw })
+        if !replace_url(mut l,mut secret,raw) { return .None }
+        return .Some(if l.engine==24 { "" } else if l.engine==17 { value_of(l,"url") } else { raw })
     }
     let piece=raw[from..to].clone()
     let known=piece.contains("•")
-    let kept=unmask(secret,piece)
-    if !read_url(mut l,mut secret,if known { "${raw[0..from]}x${raw[to..raw.len()]}" } else { raw.clone() }) { return .None }
+    if known {
+        let kept=unmask(secret,piece)
+        if !read_url(mut l,mut secret,"${raw[0..from]}x${raw[to..raw.len()]}") { return .None }
+        secret=if l.engine==24 { "" } else { move kept }
+    } else if !replace_url(mut l,mut secret,raw) { return .None }
     // A MongoDB address is itself the secret and has its own field.
     if l.engine==24 { return .Some("") }
-    if known { secret=move kept }
     .Some("${raw[0..from]}${bullets(count_chars(secret))}${raw[to..raw.len()]}")
 }
 // The password inside an address or an ODBC connection string.

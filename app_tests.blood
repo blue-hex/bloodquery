@@ -236,6 +236,104 @@ test "guarded connections ask before writing and context filters apply" {
     }
 }
 
+test "a waiting query is the one that was chosen, whatever the editor says later" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        r.app.links[0].guard=true
+        tell(mut r,.OpenLink(0))
+        let c=ui.Cmds.new<Msg>()
+        let slow="WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<300000) SELECT count(*) FROM n"
+        let both="select 'read' as chosen;\nupdate projects set owner='Nobody'"
+        let read:u64=24
+        assert reads_only(slow)
+        // A second tab waits for the first one's query.
+        tell(mut r,.NewQuery)
+        tell(mut r,.Edit(slow))
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].pending==3
+        handle(mut r.app,.NewQuery,mut c)
+        handle(mut r.app,.Edit(both.clone()),mut c)
+        r.app.dbs[0].ed.anchor=0; r.app.dbs[0].ed.caret=read-1
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].asking==0 && r.app.dbs[0].want==RUN
+        // The write is selected while the read waits.
+        r.app.dbs[0].ed.anchor=read+1; r.app.dbs[0].ed.caret=both.len()
+        assert text_to_run(r.app.dbs[0]).starts_with("update")
+        wait(mut r)
+        assert r.app.dbs[0].grid.rows[0][0]=="read" && r.app.dbs[0].asking==0
+        let past=r.app.dbs[0].link.history.len()
+        assert r.app.dbs[0].link.history[past-1].sql=="select 'read' as chosen"
+        // Replacing the text does not change it either.
+        handle(mut r.app,.OpenTab(1),mut c)
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.OpenTab(2),mut c)
+        r.app.dbs[0].ed.anchor=0; r.app.dbs[0].ed.caret=read-1
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.Edit("delete from projects"),mut c)
+        wait(mut r)
+        assert r.app.dbs[0].grid.rows[0][0]=="read"
+
+        // What was confirmed is what runs, also when it waits first.
+        handle(mut r.app,.OpenTab(1),mut c)
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.OpenTab(2),mut c)
+        handle(mut r.app,.Edit("update projects set owner='Chosen' where id=1"),mut c)
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].asking==1 && r.app.dbs[0].want==NOTHING && r.app.dbs[0].chosen.contains("Chosen")
+        handle(mut r.app,.Edit("delete from projects"),mut c)
+        assert r.app.dbs[0].chosen.contains("Chosen")
+        handle(mut r.app,.Answer(true),mut c)
+        assert r.app.dbs[0].want==RUN
+        wait(mut r)
+        tell(mut r,.Edit("select count(*),sum(owner='Chosen') from projects"))
+        // Unfamiliar enough to ask, and refusing leaves nothing behind to run.
+        tell(mut r,.Run)
+        assert r.app.dbs[0].asking==0 && r.app.dbs[0].grid.rows[0][0]!="0" && r.app.dbs[0].grid.rows[0][1]=="1"
+        // Asking about a new choice takes back the one that was waiting.
+        handle(mut r.app,.OpenTab(1),mut c)
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.OpenTab(2),mut c)
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].want==RUN
+        handle(mut r.app,.Edit("delete from projects"),mut c)
+        handle(mut r.app,.Run,mut c)
+        assert r.app.dbs[0].asking==1 && r.app.dbs[0].want==NOTHING
+        // The other tab's answer arrives without closing the question or running anything.
+        wait(mut r)
+        assert r.app.dbs[0].asking==1 && r.app.dbs[0].pending==0
+        tell(mut r,.Answer(false))
+        assert r.app.dbs[0].chosen.is_empty()
+        tell(mut r,.Edit("select count(*) from projects"))
+        tell(mut r,.Run)
+        assert r.app.dbs[0].grid.rows[0][0]!="0"
+        // Stop forgets a waiting choice.
+        handle(mut r.app,.OpenTab(1),mut c)
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.OpenTab(2),mut c)
+        handle(mut r.app,.Run,mut c)
+        handle(mut r.app,.Stop,mut c)
+        assert r.app.dbs[0].want==NOTHING && r.app.dbs[0].chosen.is_empty()
+        wait(mut r)
+        // Explain is asked about in the same way.
+        tell(mut r,.Edit("select 1; delete from projects"))
+        r.app.dbs[0].ed.anchor=0; r.app.dbs[0].ed.caret=r.app.dbs[0].sql.len()
+        tell(mut r,.Explain)
+        assert r.app.dbs[0].asking==1 && r.app.dbs[0].chosen=="EXPLAIN QUERY PLAN select 1; delete from projects"
+        tell(mut r,.Answer(false))
+        for q in ["pragma user_version(7)","select 1; delete from projects"] {
+            tell(mut r,.Edit(q.clone()))
+            r.app.dbs[0].ed.anchor=0; r.app.dbs[0].ed.caret=q.len()
+            tell(mut r,.Run)
+            assert r.app.dbs[0].asking==1
+            tell(mut r,.Answer(false))
+        }
+        tell(mut r,.Edit("pragma user_version"))
+        tell(mut r,.Run)
+        assert r.app.dbs[0].asking==0 && r.app.dbs[0].grid.rows[0][0]=="0"
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
 test "folded sidebars still navigate and the front page reopens queries" {
     provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
         let r=rig()
@@ -267,6 +365,100 @@ test "folded sidebars still navigate and the front page reopens queries" {
         assert r.app.home && recent_queries(r.app,6).len()==1
         tell(mut r,.Rerun(0,0))
         assert !r.app.home && r.app.dbs[0].mode==3 && r.app.dbs[0].sql=="select 41+1"
+        for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
+    }
+}
+
+test "a password never follows the form to another server" {
+    provide { Driver,ui.desktop.DesktopSys,ui.WindowHost,std.sys.Host,ui.desktop.CredentialHost.Memory } {
+        let r=rig()
+        // A saved connection whose password is in the keychain.
+        tell(mut r,.NewLink)
+        tell(mut r,.FormUrl("postgresql://maya:s3cret@127.0.0.1:1/store?sslmode=disable"))
+        tell(mut r,.SaveLink(false))
+        let id=r.app.links[1].id.clone()
+        assert read_secret(id)=="s3cret"
+        // An address for another host without a password brings none along.
+        tell(mut r,.EditLink(1))
+        assert r.app.form.secret=="s3cret" && r.app.form.url.contains("••••••@")
+        tell(mut r,.FormUrl("postgresql://maya@localhost:1/store"))
+        assert r.app.form.secret.is_empty() && value_of(r.app.form.link,"sslmode").is_empty()
+        let c=ui.Cmds.new<Msg>()
+        handle(mut r.app,.TestLink,mut c)
+        assert r.app.form.testing && r.app.probe.address.contains("host='localhost'") && !r.app.probe.address.contains("password")
+        while r.app.form.testing { handle(mut r.app,.Poll(PROBE),mut c) }
+        tell(mut r,.SaveLink(true))
+        assert !r.app.dbs[0].address.contains("password") && read_secret(id).is_empty()
+        assert r.app.links.len()==2 && value_of(r.app.links[1],"host")=="localhost"
+
+        // Editing the shown address keeps the hidden password for the same server only.
+        tell(mut r,.EditLink(1))
+        tell(mut r,.FormUrl("postgresql://maya:s3cret@127.0.0.1:1/store"))
+        let shown=r.app.form.url.clone()
+        tell(mut r,.FormUrl(shown.replace(":1/",":2/")))
+        assert r.app.form.secret=="s3cret"
+        handle(mut r.app,.TestLink,mut c)
+        assert r.app.form.testing && r.app.probe.address.contains("password='s3cret'")
+        while r.app.form.testing { handle(mut r.app,.Poll(PROBE),mut c) }
+        for save in [false,true] {
+            tell(mut r,.FormUrl("postgresql://maya:s3cret@127.0.0.1:1/store"))
+            tell(mut r,.FormUrl(r.app.form.url.replace("127.0.0.1","127.0.0.2")))
+            handle(mut r.app,if save { .SaveLink(true) } else { .TestLink },mut c)
+            assert r.app.form.on && !r.app.form.testing && r.app.form.secret.is_empty() && !r.app.form.url.contains("•")
+            assert r.app.form.note.contains("password for the old one was cleared") && read_secret(id).is_empty()
+        }
+        // The same goes for the separate boxes, unless the password was typed again.
+        tell(mut r,.FormText("password","first"))
+        tell(mut r,.FormText("host","127.0.0.3"))
+        tell(mut r,.FormText("password","second"))
+        handle(mut r.app,.TestLink,mut c)
+        assert r.app.form.testing && r.app.probe.address.contains("password='second'")
+        while r.app.form.testing { handle(mut r.app,.Poll(PROBE),mut c) }
+        tell(mut r,.CloseForm)
+
+        // Services with a URL and a token.
+        for code in [17i32,19,25,26,27] {
+            let key=secret_key(code)
+            let scheme=if code==17 { "libsql" } else if code==25 { "redis" } else { "https" }
+            tell(mut r,.NewLink)
+            tell(mut r,.PickEngine(code))
+            // The token may come first.
+            tell(mut r,.FormText(key.clone(),"tok3n"))
+            for part in ["$scheme://o","$scheme://on","$scheme://one.example"] { tell(mut r,.FormText("url",part.clone())) }
+            assert r.app.form.secret=="tok3n"
+            tell(mut r,.FormText(key.clone(),"tok3n"))
+            tell(mut r,.FormText("url","$scheme://one.example/x"))
+            assert r.app.form.secret=="tok3n"
+            tell(mut r,.FormText("url","$scheme://another.example"))
+            assert r.app.form.secret.is_empty() && !address(r.app.form.link,r.app.form.secret).contains("tok3n")
+            // One letter at a time looks like typing, so it is caught when used.
+            tell(mut r,.FormText("url","$scheme://node1.example"))
+            tell(mut r,.FormText(key.clone(),"tok3n"))
+            tell(mut r,.FormText("url","$scheme://node2.example"))
+            handle(mut r.app,.TestLink,mut c)
+            assert !r.app.form.testing && r.app.form.secret.is_empty() && r.app.form.note.contains("was cleared")
+            tell(mut r,.FormText(key.clone(),"tok3n"))
+            tell(mut r,.FormText("url","$scheme://node3.example"))
+            let before=r.app.links.len()
+            handle(mut r.app,.SaveLink(true),mut c)
+            assert r.app.links.len()==before && r.app.form.on && r.app.form.secret.is_empty()
+            tell(mut r,.CloseForm)
+        }
+        // Tokens and passwords written inside an address.
+        tell(mut r,.NewLink)
+        tell(mut r,.FormUrl("libsql://one.turso.io?authToken=tok3n"))
+        assert r.app.form.secret=="tok3n" && !r.app.form.url.contains("tok3n")
+        tell(mut r,.FormUrl("libsql://two.turso.io"))
+        assert r.app.form.secret.is_empty() && value_of(r.app.form.link,"url")=="libsql://two.turso.io"
+        tell(mut r,.FormText("url","libsql://one.turso.io?authToken=tok3n"))
+        assert r.app.form.secret=="tok3n"
+        tell(mut r,.FormText("url","libsql://second.turso.io"))
+        assert r.app.form.secret.is_empty()
+        tell(mut r,.FormUrl("mongodb://maya:s3cret@one.example/shop"))
+        assert r.app.form.secret=="mongodb://maya:s3cret@one.example/shop"
+        tell(mut r,.FormText("uri","mongodb://maya:••••••@two.example/shop"))
+        handle(mut r.app,.TestLink,mut c)
+        assert !r.app.form.testing && r.app.form.secret=="mongodb://maya@two.example/shop"
         for i in 0..r.app.dbs.len() { let _=Driver.drop(r.app.dbs[i].slot) }
     }
 }

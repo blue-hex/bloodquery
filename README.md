@@ -167,7 +167,7 @@ To test an existing tag, choose **Run workflow**, enter the tag and leave **Publ
 
 The picker lists 23 engines. Paste a connection URL to fill in the form, or type the details. **Test connection** tries them before saving. SQLite works immediately. BloodQuery downloads missing supported clients on first connection, verifies the archives and caches the libraries per user. ODBC vendor drivers still require setup. See the [connection guide](docs/drivers.md) for platform coverage, cache management, profiles and live test coverage.
 
-Connections, saved queries and history are stored in `~/.bloodquery/workspace.json`, readable only by you. Passwords are never written there. On macOS they are kept in the keychain. On Windows and Linux they last until you quit. Turn on **Preview every change** for a connection to see the SQL and confirm before anything is written.
+Connections, saved queries and history are stored in `~/.bloodquery/workspace.json`, readable only by you. Passwords are never written there. On macOS they are kept in the keychain. On Windows and Linux they last until you quit. Turn on **Preview changes** for a connection to see the SQL and confirm it first. Only a single statement that is clearly a plain read runs without asking. Several statements at once, unfamiliar functions and most PRAGMAs always ask. A view or operator can still have effects of its own, so use a read-only account when nothing may be written.
 
 ## Edit cells
 

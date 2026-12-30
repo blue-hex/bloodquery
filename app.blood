@@ -29,6 +29,8 @@ struct Form {
     secret: str = ""
     // The keychain entry is only touched when the secret was typed or pasted here.
     touched: bool = false
+    // The server the secret was entered for. It is never sent to another one.
+    home: Option<str> = .None
     show: bool = false
     url: str = ""
     find: str = ""
@@ -189,13 +191,43 @@ fn has_draft(a:App,i:u64) -> bool {
 // ---- Connection form
 fn begin_form(mut a:App,move l:Link,move secret:str) {
     let url=if value_of(l,"host").is_empty() { "" } else { write_url(l,secret) }
-    a.form=Form { on:true,link:move l,secret:move secret,url:move url }
+    let home:Option<str>=if secret.is_empty() { .None } else { .Some(host_of(l,secret)) }
+    a.form=Form { on:true,link:move l,secret:move secret,url:move url,home:move home }
     a.home=true
+}
+// Notes which server a newly entered secret is for. One entered before the server waits for it.
+fn settle_secret(mut a:App) {
+    let at=host_of(a.form.link,a.form.secret)
+    a.form.home=if a.form.secret.is_empty() || at.is_empty() { .None } else { .Some(move at) }
+}
+fn drop_secret(mut a:App) {
+    let old=a.form.secret.clone()
+    a.form.secret=""
+    // A whole address keeps everything but its password.
+    if secret_key(a.form.link.engine)=="uri" { if url_password(old) is .Some(p) { a.form.secret="${old[0..p.0-1]}${old[p.1..old.len()]}" } }
+    a.form.touched=true; a.form.home=.None
+    if !a.form.url.is_empty() { a.form.url=write_url(a.form.link,a.form.secret) }
+}
+// Whether the address now points somewhere the secret was not entered for. The secret goes, and
+// whoever pressed the button decides what to do without it.
+fn secret_astray(mut a:App) -> bool {
+    if a.form.secret.is_empty() { return false }
+    let at=host_of(a.form.link,a.form.secret)
+    let home=a.form.home ?? at
+    let private=secret_key(a.form.link.engine)!="uri" || url_password(a.form.secret) is .Some(_)
+    if home==at || !private { a.form.home=.Some(move at); return false }
+    drop_secret(mut a)
+    let name="password"
+    for i in inputs(a.form.link.engine) { if i.secret && i.key!="uri" { name=if i.key=="api_key" { "API key" } else { std.text.ascii_lower_str(i.label) } } }
+    a.form.note="The server changed, so the $name for the old one was cleared. Enter it again, or go on without it."
+    a.form.good=false
+    true
 }
 fn new_id() -> str needs { std.sys.Clock } { "c${std.sys.Clock.wall().ns}" }
 fn save_form(mut a:App,open:bool,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.desktop.CredentialHost,std.sys.Clock,std.sys.Env,std.sys.Fs } {
     let said=missing(a.form.link,a.form.secret)
     if !said.is_empty() { a.form.note=move said; a.form.good=false; return }
+    if secret_astray(mut a) { return }
     let l=a.form.link.clone()
     if l.name.trim().is_empty() {
         let place=place_of(l)
@@ -451,15 +483,27 @@ fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.Window
             else if key=="folder" { a.form.link.folder=move x }
             else {
             if key==secret_key(a.form.link.engine) {
+                let masked=x.contains("•")
                 a.form.secret=if a.form.show { move x } else if readable(key) { show_password(a.form.secret,x) } else { unmask(a.form.secret,x) }
                 a.form.touched=true
+                // Bullets are still the old one, for the old server.
+                if a.form.show || !masked { settle_secret(mut a) }
             }
             else if key=="url" && (a.form.link.engine==25 && url_password(x) is .Some(_) || x.contains("?authToken=")) {
                 // A password inside the address goes to the keychain, not to the saved link.
-                let secret=a.form.secret.clone()
-                if read_url(mut a.form.link,mut secret,x) { a.form.secret=move secret; a.form.touched=true }
+                let secret=""
+                if read_url(mut a.form.link,mut secret,x) { a.form.secret=move secret; a.form.touched=true; settle_secret(mut a) }
             }
-            else { put_value(mut a.form.link,key,move x) }
+            else {
+                // Another address in one go is another connection. Typing is checked when it is used.
+                let old=count_chars(value_of(a.form.link,key))
+                let now=count_chars(x)
+                let pasted=key=="url" && x.contains("://") && (now>old+1 || old>now+1)
+                put_value(mut a.form.link,key,move x)
+                let at=host_of(a.form.link,"")
+                let home=a.form.home.clone() ?? at.clone()
+                if pasted && !at.is_empty() && !a.form.secret.is_empty() && at!=home { drop_secret(mut a) }
+            }
             // The address above follows the fields.
             if !a.form.url.is_empty() { a.form.url=write_url(a.form.link,a.form.secret) }
             }
@@ -470,9 +514,10 @@ fn handle(mut a:App,move msg:Msg,mut cmds:ui.Cmds<Msg>) needs { Driver,ui.Window
             // A name taken from the last address follows the new one.
             let was=if value_of(old,"dbname").is_empty() { value_of(old,"database") } else { value_of(old,"dbname") }
             if a.form.link.name==was { a.form.link.name="" }
+            let masked=x.contains("•")
             let secret=a.form.secret.clone()
             let shown=paste_url(mut a.form.link,mut secret,x)
-            if shown is .Some(text) { a.form.url=move text; a.form.secret=move secret; a.form.touched=true }
+            if shown is .Some(text) { a.form.url=move text; a.form.secret=move secret; a.form.touched=true; if !masked { settle_secret(mut a) } }
             else { a.form.link=move old; a.form.url=move x }
         }
         .FormEnv(env) => { a.form.link.env=env; if env==3 { a.form.link.guard=true } }
@@ -535,6 +580,7 @@ fn begin_test(mut a:App,mut cmds:ui.Cmds<Msg>) needs { Driver,std.sys.Env } {
     if a.form.testing { return }
     let said=missing(a.form.link,a.form.secret)
     if !said.is_empty() { a.form.note=move said; a.form.good=false; return }
+    if secret_astray(mut a) { return }
     let s=State { slot:PROBE,engine:a.form.link.engine }
     s.address=address(a.form.link,a.form.secret)
     let mode=a.form.link.engine

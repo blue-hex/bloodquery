@@ -16,7 +16,6 @@ struct Relation { table: str, column: str, to_table: str, to_column: str }
 const NOTHING: u64 = 0
 const LOAD: u64 = 1
 const RUN: u64 = 2
-const EXPLAIN: u64 = 3
 const SAVE: u64 = 7
 const WRITE: u64 = 8
 // Everything one item tab owns. The open tab lives in State and its slot is hollow.
@@ -25,6 +24,7 @@ struct Tab {
     title: str = ""
     keep: bool = false
     want: u64 = 0
+    chosen: str = ""
     grid: Grid = Grid {}
     draft: Draft = Draft {}
     anchors: Vec<i64> = []
@@ -100,6 +100,11 @@ struct State {
     title: str = ""
     keep: bool = false
     want: u64 = 0
+    // The exact statement Run, Explain or Save picked. Asking, waiting and running all use this,
+    // never the editor, which may have moved on.
+    chosen: str = ""
+    // The statement on the connection now, for the history.
+    sent: str = ""
     grid: Grid = Grid {}
     tables: Vec<str> = ["active_projects","jobs","project_user","projects","sessions","users"]
     views: Vec<bool> = [true,false,false,false,false,false]
@@ -329,6 +334,7 @@ fn exchange(mut s:State,mut t:Tab) {
     std.mem.swap(mut s.title,mut t.title)
     std.mem.swap(mut s.keep,mut t.keep)
     std.mem.swap(mut s.want,mut t.want)
+    std.mem.swap(mut s.chosen,mut t.chosen)
     std.mem.swap(mut s.grid,mut t.grid)
     std.mem.swap(mut s.draft,mut t.draft)
     std.mem.swap(mut s.anchors,mut t.anchors)
@@ -479,7 +485,7 @@ fn table_in(s:State,q:str) -> Option<u64> {
     .None
 }
 fn running_here(s:State) -> bool {
-    s.want==RUN || s.want==EXPLAIN || (s.pending==3 && s.tab<s.tabs.len() && s.tabs[s.tab].id==s.job_tab)
+    s.want==RUN || (s.pending==3 && s.tab<s.tabs.len() && s.tabs[s.tab].id==s.job_tab)
 }
 fn show_rows(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
     if s.mode==0 || s.mode==3 { return }
@@ -566,8 +572,17 @@ fn text_to_run(s:State) -> str {
 fn run_query(mut s:State,mut cmds:ui.Cmds<Msg>,explain:bool) needs { Driver } {
     let q=text_to_run(s)
     if q.is_empty() { s.error="Type a query first."; return }
+    if explain { q=if s.pg || s.mysql || s.engine>=13 { "EXPLAIN $q" } else { "EXPLAIN QUERY PLAN $q" } }
+    // The newest choice replaces one still waiting, which must not run unasked in its place.
+    if s.want==RUN { s.want=NOTHING }
+    s.chosen=move q
+    if s.link.guard && (s.engine>=24 || !reads_only(s.chosen)) { s.asking=1; return }
+    run_chosen(mut s,mut cmds)
+}
+fn run_chosen(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
+    if s.chosen.is_empty() { return }
     if s.pending!=0 {
-        s.want=if explain { EXPLAIN } else { RUN }
+        s.want=RUN
         if (s.pending==1 || behind(s)) && s.engine<13 { let _=Driver.cancel() }
         return
     }
@@ -579,15 +594,16 @@ fn run_query(mut s:State,mut cmds:ui.Cmds<Msg>,explain:bool) needs { Driver } {
         s.grid=Grid {}; s.held=Grid {}
         s.auto=table_query(s)
     }
-    if explain { q=if s.pg || s.mysql || s.engine>=13 { "EXPLAIN $q" } else { "EXPLAIN QUERY PLAN $q" } }
+    let q=std.mem.replace(mut s.chosen,"")
     submit(mut s,mut cmds,3,0,q)
+    s.sent=move q
 }
 fn wake(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
     if s.pending!=0 || s.status!=1 { return }
     if s.want==LOAD { load_grid(mut s,mut cmds) }
-    else if s.want==SAVE { s.want=NOTHING; save_cell(mut s,mut cmds) }
+    else if s.want==SAVE { s.want=NOTHING; save_chosen(mut s,mut cmds) }
     else if s.want==WRITE { s.want=NOTHING; if s.exporting { begin_export(mut s,mut cmds) } }
-    else if s.want==RUN || s.want==EXPLAIN { run_query(mut s,mut cmds,s.want==EXPLAIN) }
+    else if s.want==RUN { run_chosen(mut s,mut cmds) }
     else if s.relations_due {
         s.relations_due=false
         let q=relations_sql(s)
@@ -635,6 +651,8 @@ fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
     let back=if s.tab<s.tabs.len() { s.tabs[s.tab].id } else { 0 }
     let home=tab_of(s,s.job_tab)
     let own=s.pending==1 || s.pending==3 || s.pending==6
+    // A question about this tab stays open while another tab's answer is put away.
+    let asking=s.asking
     if home is .Some(i) { if own { show_tab(mut s,i) } }
     else if own {
         // The tab was closed while it waited.
@@ -643,7 +661,7 @@ fn finish(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
         return
     }
     settle(mut s,mut cmds)
-    if tab_of(s,back) is .Some(i) { if own { show_tab(mut s,i) } }
+    if tab_of(s,back) is .Some(i) { if own { show_tab(mut s,i); s.asking=asking } }
     wake(mut s,mut cmds)
 }
 fn remember_query(mut s:State,q:str,ok:bool) {
@@ -690,6 +708,11 @@ fn settle(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
     }
     s.error=move failed
     if !s.error.is_empty() {
+        if k==2 {
+            // Chosen for the database that did not open, so it must not reach the one still open.
+            s.want=NOTHING
+            for i in 0..s.tabs.len() { s.tabs[i].want=NOTHING }
+        }
         if k==2 { if s.opening!=7 && s.tables.is_empty() { s.status=2 } else { s.status=1 }; return }
         if k==1 && s.mode==0 && s.log_run { s.log_run=false; let q=s.auto.clone(); remember_query(mut s,q,false) }
         if k==1 && s.mode==0 && s.filtering {
@@ -699,7 +722,7 @@ fn settle(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
             return
         }
         if k==1 || k==3 { s.grid = Grid {}; if s.mode==0 || s.mode==3 { reset_view(mut s) } }
-        if k==3 { let q=text_to_run(s); remember_query(mut s,q,false) }
+        if k==3 { let q=s.sent.clone(); remember_query(mut s,q,false) }
         return
     }
     if k==6 {
@@ -734,7 +757,7 @@ fn settle(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Driver } {
         if s.log_run { s.log_run=false; let q=s.auto.clone(); remember_query(mut s,q,true) }
     }
     if k == 3 {
-        let q=text_to_run(s)
+        let q=s.sent.clone()
         remember_query(mut s,q,true)
         s.chart=suggest(s.grid,s.chart)
         if s.grid.names.is_empty() {
@@ -918,7 +941,7 @@ fn free(mut s:State,move msg:Msg,mut cmds:ui.Cmds<Msg>) -> Option<Msg> needs { D
             .None
         }
         .Stop => {
-            if s.want!=NOTHING { s.want=NOTHING }
+            s.want=NOTHING; s.chosen=""
             if s.pending!=0 && Driver.cancel()==0 { s.notice="${engine_name(s.engine)} cannot stop a running query." }
             .None
         }
@@ -1054,9 +1077,9 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver } 
     if msg is .Answer(yes) {
         let what=s.asking
         s.asking=0
-        if !yes { return }
-        if what==1 { run_query(mut s,mut cmds,false) }
-        if what==2 { save_cell(mut s,mut cmds) }
+        if !yes { s.chosen=""; return }
+        if what==1 { run_chosen(mut s,mut cmds) }
+        if what==2 { save_chosen(mut s,mut cmds) }
         return
     }
     if s.asking!=0 { return }
@@ -1085,14 +1108,18 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver } 
         }
     }
     if s.draft.active {
+        // A save still waiting was for the value as it was.
+        if s.want==SAVE && (msg is .DraftText(_) | .NullCell | .DiscardCell) { s.want=NOTHING; s.chosen="" }
         match move msg {
             .DraftText(x) => { s.draft.value=move x; s.draft.clear_value=false }
             .NullCell => s.draft.clear_value = !s.draft.clear_value
             .DiscardCell => { s.draft=Draft {}; s.error="" }
             .ApplyCell => {
-                if edit_command(s).is_empty() { s.error="No reliable primary key for this row."; return }
+                let q=edit_command(s)
+                if q.is_empty() { s.error="No reliable primary key for this row."; return }
                 if s.pending!=0 { s.error="Wait for the running query to finish."; return }
-                if s.link.guard { s.asking=2 } else { save_cell(mut s,mut cmds) }
+                s.chosen=move q
+                if s.link.guard { s.asking=2 } else { save_chosen(mut s,mut cmds) }
             }
             _ => s.error="Save or discard the pending edit first."
         }
@@ -1222,15 +1249,17 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Driver } 
                 load_grid(mut s,mut cmds)
                 return
             }
-            if s.link.guard && !reads_only(text_to_run(s)) && !text_to_run(s).is_empty() { s.asking=1; return }
             run_query(mut s,mut cmds,false)
         }
         .Explain => { if s.status==1 { run_query(mut s,mut cmds,true) } }
         _ => {}
     }
 }
-fn save_cell(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
-    let q=edit_command(s)
+fn save_chosen(mut s:State,mut cmds:ui.Cmds<Msg>) needs { Driver } {
     if behind(s) { s.want=SAVE; if s.engine<13 { let _=Driver.cancel() }; return }
-    if s.pending==0 && !q.is_empty() { s.keep=true; submit(mut s,mut cmds,6,0,q) }
+    if s.pending!=0 { s.error="Wait for the running query to finish."; return }
+    if s.chosen.is_empty() { return }
+    let q=std.mem.replace(mut s.chosen,"")
+    s.keep=true
+    submit(mut s,mut cmds,6,0,q)
 }

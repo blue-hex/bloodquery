@@ -1,6 +1,6 @@
 # Connection guide
 
-Press **+** beside the database tabs and select an engine. Paste a connection URL to fill in the form, or type the details. Every open database has its own connection and tab. Closing a tab closes its session, including any open transaction. DDL, DML and native commands can take effect immediately. Use read-only credentials for exploration, or turn on **Preview every change**.
+Press **+** beside the database tabs and select an engine. Paste a connection URL to fill in the form, or type the details. Every open database has its own connection and tab. Closing a tab closes its session, including any open transaction. DDL, DML and native commands can take effect immediately. Use read-only credentials for exploration, or turn on **Preview changes** to confirm everything that is not clearly a single plain read. MongoDB, Redis, Elasticsearch, InfluxDB and DynamoDB commands always ask. It is a check before running, not a permission: only the account can guarantee that nothing is written.
 
 ## First connection
 

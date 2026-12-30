@@ -386,7 +386,7 @@ fn form_panel(a:App,mut v:ui.View<Msg>,w:f32) {
                     for e in 1..4 { segment(light,mut v,"e$e",ENVIRONMENTS[e],l.env==e,.Fill,.FormEnv(e)) }
                 }
             }
-            check(light,mut v,"guard","Preview every change","Shows the SQL and asks before anything is written",l.guard,.FormGuard)
+            check(light,mut v,"guard","Preview changes","Asks first unless it is clearly a single plain read",l.guard,.FormGuard)
         }
         rule(light,mut v,"over")
         v.col("end",ui.Box { gap:10.0,pad:ui.Insets.xy(32.0,14.0) }) { mut v =>

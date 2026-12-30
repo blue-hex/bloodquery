@@ -83,19 +83,122 @@ fn statement_at(q: str, caret: u64) -> str {
     if rest.is_empty() { last } else { move rest }
 }
 
-// Conservative on purpose: anything not recognised counts as a change.
-fn reads_only(q: str) -> bool {
-    let first=true
-    for t in tokens(q) {
-        if t.kind==COMMENT || t.kind==STRING || t.kind==NUMBER { continue }
-        let text=q[t.start..t.end].clone()
-        let word=" ${upper(text)} "
-        if first && !" SELECT WITH EXPLAIN SHOW DESCRIBE PRAGMA VALUES ".contains(word) { return false }
-        if first && word==" PRAGMA " && q.contains("=") { return false }
-        first=false
-        if " INSERT UPDATE DELETE DROP ALTER CREATE TRUNCATE GRANT REVOKE VACUUM REPLACE INTO ".contains(word) { return false }
+// ---- Which statements run without asking on a guarded connection.
+// The databases quote and comment in different ways, so this only reads what they all agree on.
+// Anything else gives nothing, and nothing means ask.
+const STARTS: str = " SELECT WITH VALUES SHOW DESCRIBE DESC EXPLAIN PRAGMA "
+// Words that can change something, wherever they stand.
+const CHANGES: str = " INSERT UPDATE DELETE MERGE UPSERT REPLACE INTO CREATE ALTER DROP TRUNCATE RENAME GRANT REVOKE DENY SET RESET CALL EXEC EXECUTE DO COPY UNLOAD LOAD LOCK UNLOCK SHARE ANALYZE ANALYSE VACUUM OPTIMIZE ATTACH DETACH REINDEX CLUSTER REFRESH NOTIFY LISTEN UNLISTEN KILL SHUTDOWN BACKUP RESTORE DBCC RECONFIGURE BEGIN COMMIT ROLLBACK SAVEPOINT RELEASE DISCARD USE HANDLER PREPARE DEALLOCATE DECLARE OUTFILE DUMPFILE WAITFOR SAVE REVERT CHECKPOINT ENABLE DISABLE SEND RECEIVE BULK INSTALL IMPORT EXPORT FLUSH PURGE NEXTVAL "
+// Words that may stand before a bracket without being a function.
+const JOINERS: str = " SELECT DISTINCT ALL FROM JOIN ON USING WHERE AND OR NOT IN EXISTS ANY SOME AS BY HAVING LIMIT OFFSET FETCH OVER FILTER UNION INTERSECT EXCEPT MINUS VALUES CASE WHEN THEN ELSE BETWEEN LIKE ILIKE IS WITH MATERIALIZED LATERAL SETS CUBE ROLLUP TOP CHAR VARCHAR NVARCHAR NUMERIC DECIMAL FLOAT TIMESTAMP TIME "
+// Built-in functions that only compute. One that is missing here just means a question.
+const PURE: str = " COUNT SUM TOTAL AVG MIN MAX STDDEV VARIANCE MEDIAN ABS ROUND CEIL CEILING FLOOR POWER SQRT EXP LN LOG MOD SIGN TRUNC GREATEST LEAST COALESCE NULLIF IFNULL ISNULL NVL IIF IF CAST TRY_CAST CONVERT TYPEOF LOWER UPPER INITCAP LENGTH LEN CHAR_LENGTH CHARACTER_LENGTH OCTET_LENGTH TRIM LTRIM RTRIM SUBSTR SUBSTRING LEFT RIGHT REPLACE REVERSE REPEAT LPAD RPAD CONCAT CONCAT_WS INSTR POSITION STRPOS CHARINDEX SPLIT_PART REGEXP_REPLACE FORMAT PRINTF HEX QUOTE MD5 DATE DATETIME JULIANDAY STRFTIME UNIXEPOCH DATE_TRUNC DATE_PART DATE_FORMAT DATE_ADD DATE_SUB DATEDIFF DATEADD DATEPART TIMESTAMPDIFF YEAR MONTH DAY HOUR MINUTE SECOND EXTRACT AGE NOW GETDATE CURDATE TO_CHAR TO_DATE TO_TIMESTAMP TO_NUMBER ROW_NUMBER RANK DENSE_RANK PERCENT_RANK CUME_DIST NTILE LAG LEAD FIRST_VALUE LAST_VALUE NTH_VALUE STRING_AGG GROUP_CONCAT ARRAY_AGG BOOL_AND BOOL_OR PERCENTILE_CONT PERCENTILE_DISC JSON_AGG JSONB_AGG JSON_OBJECT JSON_ARRAY JSON_EXTRACT JSON_VALUE JSON_QUERY JSON_EACH JSON_TREE JSON_ARRAY_LENGTH JSON_GROUP_ARRAY JSON_GROUP_OBJECT JSON_BUILD_OBJECT JSONB_BUILD_OBJECT ARRAY_LENGTH CARDINALITY GENERATE_SERIES UNNEST ROW RANDOM VERSION "
+// PRAGMAs that describe something, with or without a name in brackets.
+const PRAGMA_LISTS: str = " TABLE_INFO TABLE_XINFO TABLE_LIST INDEX_LIST INDEX_INFO INDEX_XINFO FOREIGN_KEY_LIST FOREIGN_KEY_CHECK DATABASE_LIST COLLATION_LIST FUNCTION_LIST MODULE_LIST PRAGMA_LIST COMPILE_OPTIONS "
+// PRAGMAs that report a setting on their own and change it when given a value.
+const PRAGMA_VALUES: str = " USER_VERSION APPLICATION_ID SCHEMA_VERSION PAGE_COUNT PAGE_SIZE FREELIST_COUNT ENCODING JOURNAL_MODE SYNCHRONOUS FOREIGN_KEYS CACHE_SIZE AUTO_VACUUM BUSY_TIMEOUT "
+
+fn plain_word(b:u8) -> bool { b<128 && word_byte(b) }
+// Words in capitals, each symbol alone, and ' for anything quoted.
+fn plain_parts(q:str) -> Option<Vec<str>> {
+    let out:Vec<str>=[]
+    let n=q.len()
+    let i:u64=0
+    while i<n {
+        let b=q.byte(i)
+        let next=byte_or(q,i+1)
+        if space_byte(b) { i+=1; continue }
+        // Backslashes, dollar quotes and # mean different things to different databases.
+        if b>=128 || b<32 || b==92 || b==36 || b==35 || b==123 { return .None }
+        if b==45 && next==45 {
+            // MySQL reads --1 as two minus signs.
+            if i+2<n && !space_byte(q.byte(i+2)) { return .None }
+            while i<n && q.byte(i)!=10 {
+                if q.byte(i)==13 && byte_or(q,i+1)!=10 { return .None }
+                i+=1
+            }
+            continue
+        }
+        if b==47 && next==47 { return .None }
+        if b==47 && next==42 {
+            // MySQL runs what is inside /*! */, and only some databases nest comments.
+            let kind=byte_or(q,i+2)
+            if kind==33 || kind==77 || kind==43 { return .None }
+            i+=2
+            while i<n && !(q.byte(i)==42 && byte_or(q,i+1)==47) {
+                if q.byte(i)==47 && byte_or(q,i+1)==42 { return .None }
+                i+=1
+            }
+            if i>=n { return .None }
+            i+=2
+            continue
+        }
+        if b==39 || b==34 || b==96 {
+            if next==b && byte_or(q,i+2)==b { return .None }
+            i+=1
+            while i<n && q.byte(i)!=b {
+                if q.byte(i)==92 { return .None }
+                i+=1
+            }
+            if i>=n { return .None }
+            i+=1
+            out.push("'")
+            continue
+        }
+        if b==91 {
+            // A name in SQL Server and SQLite, a list elsewhere.
+            let j=i+1
+            while j<n && q.byte(j)!=93 {
+                let c=q.byte(j)
+                if c==39 || c==34 || c==96 || c==91 { return .None }
+                j+=1
+            }
+            if j>=n { return .None }
+        }
+        if plain_word(b) {
+            let start=i
+            while i<n && plain_word(q.byte(i)) { i+=1 }
+            // E'…', q'[…]' and the like have their own rules.
+            if byte_or(q,i)==39 { return .None }
+            let word=q[start..i].clone()
+            out.push(upper(word))
+            continue
+        }
+        out.push(q[i..i+1].clone())
+        i+=1
     }
-    !first
+    .Some(move out)
+}
+fn pragma_reads(p:Vec<str>) -> bool {
+    let at:u64=1
+    if p.len()>3 && p[2]=="." { at=3 }
+    if at>=p.len() { return false }
+    let name=" ${p[at]} "
+    let rest=p.len()-at-1
+    if rest==0 { return PRAGMA_LISTS.contains(name) || PRAGMA_VALUES.contains(name) }
+    rest==3 && PRAGMA_LISTS.contains(name) && p[at+1]=="(" && p[at+3]==")"
+}
+// True only for one statement that is clearly a plain read. Anything unfamiliar is not.
+fn reads_only(q: str) -> bool {
+    let .Some(p)=plain_parts(q) else { return false }
+    while !p.is_empty() && p[p.len()-1]==";" { let _=p.pop() ?? "" }
+    if p.is_empty() || !STARTS.contains(" ${p[0]} ") { return false }
+    if p[0]=="PRAGMA" { return pragma_reads(p) }
+    for i in 0..p.len() {
+        let word=" ${p[i]} "
+        let next=if i+1<p.len() { p[i+1].clone() } else { "" }
+        let before=if i>0 { p[i-1].clone() } else { "" }
+        if p[i]==";" || (p[i]==":" && next=="=") { return false }
+        if CHANGES.contains(word) && !(p[i]=="REPLACE" && next=="(") { return false }
+        if p[i]=="VALUE" && before=="NEXT" || p[i]=="PLAN" && before=="EXPLAIN" { return false }
+        if next!="(" { continue }
+        if p[i]=="'" || p[i]=="]" { return false }
+        if !plain_word(p[i].byte(0)) { continue }
+        if JOINERS.contains(word) && before!="." { continue }
+        // A function with a schema in front can be anyone's.
+        if before=="." || !PURE.contains(word) { return false }
+    }
+    true
 }
 
 // One clause per line, keywords in capitals. Text inside quotes and comments is untouched.
@@ -336,6 +439,38 @@ fn edit_lines(mut q: str, mut ed: Editor, action: u64) {
     ed.anchor=start
 }
 
+test "only a single plain read runs without asking" {
+    let reads=[
+        "SELECT 1","select * from t where name='drop table; --' limit 10;","SELECT 1;  ;\n","-- note\nSELECT 1 /* delete */",
+        "with a as (select 1) select * from a","SELECT count(*), max(\"a\") FROM t WHERE id IN (1,2) GROUP BY b HAVING count(*)>1",
+        "SELECT replace(a,'x','y'), \"update\", [name] FROM t","SELECT 'it''s' FROM t",
+        "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t","EXPLAIN SELECT * FROM t","EXPLAIN QUERY PLAN SELECT 1",
+        "SHOW TABLES","VALUES (1),(2)","SELECT created_at, updated_at FROM t","SELECT * FROM a LEFT JOIN b USING (id) UNION SELECT * FROM c",
+        "PRAGMA table_info(t)","PRAGMA table_info('t');","PRAGMA main.index_list(t)","PRAGMA user_version","PRAGMA journal_mode",
+    ]
+    let wrong:Vec<str>=[]
+    for q in reads { if !reads_only(q) { wrong.push("asks: $q") } }
+    let asks=[
+        "","-- only a note","CALL x()","COPY (SELECT 1) TO 'f'","SET x=(select 1)",
+        // SQLite changes these with brackets as well as with an equals sign.
+        "PRAGMA user_version=5","PRAGMA user_version(5)","PRAGMA main.user_version(5)","PRAGMA journal_mode(wal)","PRAGMA journal_mode = delete",
+        "PRAGMA foreign_keys(0)","PRAGMA writable_schema(1)","PRAGMA optimize","PRAGMA wal_checkpoint","PRAGMA incremental_vacuum(9)","PRAGMA shrink_memory",
+        "PRAGMA","PRAGMA table_info(t); PRAGMA user_version(5)","PRAGMA user_version(5); SELECT 1",
+        // More than one statement.
+        "SELECT 1; DELETE FROM t","SELECT 1; SELECT 2","SELECT 1;\n-- note\nDROP TABLE t","DELETE FROM t; SELECT 1","SELECT 1 EXEC sp_x",
+        // Reads that write.
+        "with a as (delete from t returning *) select * from a","with a as (select 1) insert into b select * from a","SELECT * INTO b FROM a",
+        "SELECT * FROM t FOR UPDATE","SELECT * FROM t FOR NO KEY UPDATE","SELECT * FROM t FOR SHARE","EXPLAIN ANALYZE DELETE FROM t","EXPLAIN (ANALYZE) SELECT f()",
+        "SELECT nextval('s')","SELECT setval ('s',1)","SELECT s.NEXTVAL FROM dual","SELECT NEXT VALUE FOR s","SELECT pg_terminate_backend(1)",
+        "SELECT lo_unlink(1)","SELECT mine.count(1)","SELECT \"nextval\"('s')","SELECT [f](1)","SELECT load_extension('x')","SELECT @a:=1",
+        // Quotes and comments that hide a second statement from some databases.
+        "SELECT '\''; DELETE FROM t; -- '","SELECT $$'$$; DELETE FROM t; --'","SELECT 1 --1; DELETE FROM t","SELECT 1 # '\n; DELETE FROM t; -- '",
+        "SELECT 1 /*! ; DELETE FROM t */","SELECT 1 /* /* */ ; DELETE FROM t; -- */","SELECT [']; DELETE FROM t --']","SELECT 1 -- \rDELETE FROM t",
+        "SELECT q'[']'; DELETE FROM t; --'","SELECT ''' ' '''; DELETE FROM t; --'","SELECT 'open","SELECT 1 /* open","SELECT 1\u{a0}DELETE FROM t",
+    ]
+    for q in asks { if reads_only(q) { wrong.push("runs: $q") } }
+    assert std.text.join(wrong,"\n")==""
+}
 test "SQL tokens, statements and formatting" {
     let q="select count(*), 'a;b' from t -- note;\nwhere n > 10; delete from x"
     let kinds: Vec<str>=[]

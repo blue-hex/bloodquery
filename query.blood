@@ -158,11 +158,11 @@ fn run_bar(s:State,mut v:ui.View<Msg>) {
     let dim=font(light,mut v,MUTED)
     v.row("run-bar",ui.Box { h:.Fixed(TOOLBAR),align:.Center,gap:6.0,pad:ui.Insets.xy(12.0,0.0) }) { mut v =>
         let slow=(s.pending==3 && s.waited>=120) || (s.pending==1 && s.waited>=800 && !s.mysql)
-        if slow || s.want==RUN || s.want==EXPLAIN { button(light,mut v,"run","Stop","stop",.Stop,1) }
+        if slow || s.want==RUN { button(light,mut v,"run","Stop","stop",.Stop,1) }
         else { button(light,mut v,"run","Run","play",.Run,1,run_hint()) }
         if s.engine<24 { button(light,mut v,"format","Format","",.Tidy,2) }
         v.space()
-        if s.pending!=0 && s.pending!=3 && !behind(s) && (s.want==RUN || s.want==EXPLAIN) { v.text("queue","Waiting for the connection…",dim) }
+        if s.pending!=0 && s.pending!=3 && !behind(s) && s.want==RUN { v.text("queue","Waiting for the connection…",dim) }
         else if slow { v.text("time","Running for ${std.text.fmt_f64_fixed(s.waited.to_f64()/1000.0,1)} s",dim) }
         let kept=false
         for q in s.link.saved { if q.name==s.title && q.sql==s.sql { kept=true } }

@@ -760,12 +760,15 @@ fn ask_dialog(s:State,mut v:ui.View<Msg>) {
     dialog(light,mut v,"ask",600.0) { mut v =>
         v.key(.Escape,ui.Mods {},.Answer(false)); v.key(.Enter,cmd(),.Answer(true))
         v.row("top",ui.Box { align:.Center,gap:10.0 }) { mut v =>
-            v.text("title",if s.asking==2 { "Save this change?" } else { "Run this change?" },title)
+            v.text("title",if s.asking==2 { "Save this change?" } else { "Run this?" },title)
             env_tag(light,mut v,s.link.env)
         }
-        v.text("why","This changes data in ${s.link.name}.",dim)
-        let q=if s.asking==2 { edit_command(s) } else { text_to_run(s) }
-        v.text("sql",wrap(shorten(q,1400),70),code)
+        v.text("why",if s.asking==2 { "This changes data in ${s.link.name}." } else { "This is not clearly a plain read, so it may change ${s.link.name}." },dim)
+        // The statement that will run, whatever the editor says by now.
+        let seen=shorten(s.chosen,1400)
+        let more=count_chars(s.chosen)-count_chars(seen)
+        v.text("sql",wrap(seen,70),code)
+        if more>0 { v.text("more","${thousands(more)} more characters are not shown.",font(light,mut v,TINT_INK,ui.FACE_MEDIUM)) }
         v.row("buttons",ui.Box { gap:8.0 }) { mut v =>
             v.space()
             button(light,mut v,"no","Cancel","",.Answer(false),0,"Esc")
