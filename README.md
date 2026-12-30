@@ -6,11 +6,11 @@ A free, open-source database client built with [Blood](https://blood-lang.org/).
 
 | Platform | Download | How to run |
 |---|---|---|
-| macOS Apple Silicon | [DMG](https://github.com/blue-hex/bloodquery/releases/download/v0.1.3/BloodQuery-macOS-arm64.dmg) | Open the signed, notarized disk image and drag BloodQuery to Applications. |
-| Windows x64 | [Setup EXE](https://github.com/blue-hex/bloodquery/releases/download/v0.1.3/BloodQuery-Windows-x64-setup.exe) | Run the per-user installer and launch BloodQuery from Start. The Windows installer is unsigned. |
-| Linux x64 (Ubuntu 24.04+) | [DEB](https://github.com/blue-hex/bloodquery/releases/download/v0.1.3/BloodQuery-Linux-x64.deb) | In the download folder run `sudo apt install ./BloodQuery-Linux-x64.deb`. |
+| macOS Apple Silicon | [DMG](https://github.com/blue-hex/bloodquery/releases/download/v0.2.0/BloodQuery-macOS-arm64.dmg) | Open the signed, notarized disk image and drag BloodQuery to Applications. |
+| Windows x64 | [Setup EXE](https://github.com/blue-hex/bloodquery/releases/download/v0.2.0/BloodQuery-Windows-x64-setup.exe) | Run the per-user installer and launch BloodQuery from Start. The Windows installer is unsigned. |
+| Linux x64 (Ubuntu 24.04+) | [DEB](https://github.com/blue-hex/bloodquery/releases/download/v0.2.0/BloodQuery-Linux-x64.deb) | In the download folder run `sudo apt install ./BloodQuery-Linux-x64.deb`. |
 
-[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.3) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.2.0) · [Build from source](#build-from-source)
 
 Windows uses Direct3D 12. Linux requires a working Vulkan driver. The Debian package includes the app launcher and renderer.
 
