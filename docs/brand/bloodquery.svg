@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<title>BloodQuery</title>
-<clipPath id="body"><path d="M304 224 H720 V740 A208 76 0 0 1 304 740Z"/></clipPath>
-<rect x="64" y="64" width="896" height="896" rx="208" fill="#d01c37"/><path d="M190 330 Q250 520 236 838 L512 800 L788 838 Q774 520 834 330 L640 520 L384 520Z" fill="#3a0b16"/>
-<path d="M304 300 V740 A208 76 0 0 0 720 740 V300Z" fill="#ffffff"/>
-<ellipse cx="512" cy="300" rx="208" ry="76" fill="#ffdfe4"/><g clip-path="url(#body)"><path d="M304 356 A208 76 0 0 0 720 356" fill="none" stroke="#d01c37" stroke-width="18"/><path d="M304 712 A208 76 0 0 0 720 712" fill="none" stroke="#d01c37" stroke-width="18"/></g>
-<circle cx="424" cy="512" r="34" fill="#3a0b16"/><circle cx="600" cy="512" r="34" fill="#3a0b16"/>
-<path d="M400 590 Q512 618 624 590 Q612 708 512 708 Q412 708 400 590Z" fill="#3a0b16"/>
-<path d="M428 580 L487 588 L460 664Z M537 588 L596 580 L564 664Z" fill="#ffffff"/></svg>
+  <title>BloodQuery</title>
+  <rect width="1024" height="1024" rx="224" fill="#0e0e0e"/>
+  <g fill="#dc1f3a">
+    <path d="M489 173 Q512 135 535 173 L716 449 C641 510 383 510 308 449Z"/>
+    <path d="M281 492 C377 564 647 564 743 492 Q781 554 782 615 C692 708 332 708 242 615 Q243 554 281 492Z"/>
+    <path d="M248 680 C372 754 652 754 776 680 C751 798 640 866 512 866 C384 866 273 798 248 680Z"/>
+  </g>
+</svg>

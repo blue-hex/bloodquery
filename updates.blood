@@ -1,7 +1,7 @@
 namespace bloodquery
 
 // Matches package.blood; a test keeps the two in step.
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.2.1"
 const UPDATER: i32 = 40
 const UPDATE_SLOT: i32 = 30
 const RELEASES: str = "https://github.com/blue-hex/bloodquery/releases/"

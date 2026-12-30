@@ -6,11 +6,11 @@ A free, open-source database client built with [Blood](https://blood-lang.org/).
 
 | Platform | Download | How to run |
 |---|---|---|
-| macOS Apple Silicon | [DMG](https://github.com/blue-hex/bloodquery/releases/download/v0.2.0/BloodQuery-macOS-arm64.dmg) | Open the signed, notarized disk image and drag BloodQuery to Applications. |
-| Windows x64 | [Setup EXE](https://github.com/blue-hex/bloodquery/releases/download/v0.2.0/BloodQuery-Windows-x64-setup.exe) | Run the per-user installer and launch BloodQuery from Start. The Windows installer is unsigned. |
-| Linux x64 (Ubuntu 24.04+) | [DEB](https://github.com/blue-hex/bloodquery/releases/download/v0.2.0/BloodQuery-Linux-x64.deb) | In the download folder run `sudo apt install ./BloodQuery-Linux-x64.deb`. |
+| macOS Apple Silicon | [DMG](https://github.com/blue-hex/bloodquery/releases/download/v0.2.1/BloodQuery-macOS-arm64.dmg) | Open the signed, notarized disk image and drag BloodQuery to Applications. |
+| Windows x64 | [Setup EXE](https://github.com/blue-hex/bloodquery/releases/download/v0.2.1/BloodQuery-Windows-x64-setup.exe) | Run the per-user installer and launch BloodQuery from Start. The Windows installer is unsigned. |
+| Linux x64 (Ubuntu 24.04+) | [DEB](https://github.com/blue-hex/bloodquery/releases/download/v0.2.1/BloodQuery-Linux-x64.deb) | In the download folder run `sudo apt install ./BloodQuery-Linux-x64.deb`. |
 
-[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.2.0) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.2.1) · [Build from source](#build-from-source)
 
 Windows uses Direct3D 12. Linux requires a working Vulkan driver. The Debian package includes the app launcher and renderer.
 
@@ -28,7 +28,7 @@ brew install --cask blue-hex/tap/bloodquery
 
 This walkthrough is made of rendered app views.
 
-![Type a query, run it, chart it, then zoom around the ER diagram](docs/demo.gif)
+![Browse the workspace, chart a query and explore the ER diagram](docs/demo.gif)
 
 ### Query on top, data below
 
@@ -40,7 +40,7 @@ Every database opens in one view. Pick a table and its query is already written,
 
 See how tables link to each other. Scroll or drag to move, pinch or Ctrl/Cmd + scroll to zoom, and click a table to go to it. It works with SQLite, PostgreSQL, CockroachDB, Greenplum, MySQL and MariaDB. Redshift and DuckDB show the tables without links.
 
-![Eight linked tables in the ER diagram, in dark mode](docs/er-diagram.png)
+![Tables and relationships in the ER diagram, in dark mode](docs/er-diagram.png)
 
 ### Charts
 
@@ -207,7 +207,7 @@ The project license is in LICENSE. Blood and bundled dependency notices are in n
 
 ## App icons
 
-The vector logo is in [docs/brand/bloodquery.svg](docs/brand/bloodquery.svg). The Linux launcher uses it directly. Run `sh scripts/icons.sh` on macOS after updating the 1024px PNG to regenerate the Mac and Windows icon files in `assets/`. `scripts/logos.py` rebuilds the PNG and the compiled-in artwork, including the engine logos in `assets/engines`. `scripts/icons.py` rebuilds the interface icons from a copy of Lucide. Use the packaged Mac app to see the Dock and Finder icon.
+The vector logo is in [docs/brand/bloodquery.svg](docs/brand/bloodquery.svg). The Linux launcher uses it directly. Run `sh scripts/icons.sh` on macOS after updating the 1024px PNG to regenerate the Mac and Windows icon files in `assets/`. Run `python3 scripts/logos.py` with Pillow to compile the same PNG into the workspace. Add `--engines` to refresh the engine logos from `assets/engines`. `scripts/icons.py` rebuilds the interface icons from a copy of Lucide. Use the packaged Mac app to see the Dock and Finder icon.
 
 ## macOS distribution
 
