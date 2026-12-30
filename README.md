@@ -6,13 +6,13 @@ A free, open-source database client built with [Blood](https://blood-lang.org/).
 
 | Platform | Download | How to run |
 |---|---|---|
-| Windows x64 | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.2/BloodQuery-v0.1.2-windows-x64.zip) | Extract the folder and run `BloodQuery.exe`. This preview is unsigned. |
-| Linux x64 | [tar.gz](https://github.com/blue-hex/bloodquery/releases/download/v0.1.2/BloodQuery-v0.1.2-linux-x64.tar.gz) | Extract and run `./bloodquery` inside the folder. Keep `libwgpu_native.so` beside the executable. |
-| macOS Apple Silicon | [ZIP](https://github.com/blue-hex/bloodquery/releases/download/v0.1.2/BloodQuery-0.1.2-macOS-arm64-notarized.zip) | Extract the ZIP and move BloodQuery.app to Applications. |
+| macOS Apple Silicon | [DMG](https://github.com/blue-hex/bloodquery/releases/download/v0.1.3/BloodQuery-macOS-arm64.dmg) | Open the signed, notarized disk image and drag BloodQuery to Applications. |
+| Windows x64 | [Setup EXE](https://github.com/blue-hex/bloodquery/releases/download/v0.1.3/BloodQuery-Windows-x64-setup.exe) | Run the per-user installer and launch BloodQuery from Start. The Windows installer is unsigned. |
+| Linux x64 (Ubuntu 24.04+) | [DEB](https://github.com/blue-hex/bloodquery/releases/download/v0.1.3/BloodQuery-Linux-x64.deb) | In the download folder run `sudo apt install ./BloodQuery-Linux-x64.deb`. |
 
-[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.2) · [Build from source](#build-from-source)
+[Release notes and checksums](https://github.com/blue-hex/bloodquery/releases/tag/v0.1.3) · [Build from source](#build-from-source)
 
-The Windows and Linux previews passed automated tests on Windows Server 2025 and Ubuntu 24.04. Windows uses Direct3D 12. Linux needs a Vulkan driver and the desktop runtime libraries. On Ubuntu 24.04, install missing dependencies with `sudo apt install libsqlite3-0 libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1`.
+Windows uses Direct3D 12. Linux requires a working Vulkan driver. The Debian package includes the app launcher and renderer.
 
 ### Homebrew on Apple Silicon
 
@@ -30,14 +30,10 @@ This 22-second walkthrough uses rendered app views and a simulated pointer. [Vie
 
 ![Edit a project name, run SQL to find five active projects and open the connection picker](docs/demo.gif)
 
-### Add the Linux app icon
-
-Put the extracted folder in its final location and run `./install-launcher.sh` inside it. This registers BloodQuery with your desktop’s app menu for the current user. Run it again if you move or upgrade the folder. The standalone executable also runs without registration.
-
 ## Run on macOS
 
-1. On an Apple Silicon Mac (M-series), download the signed ZIP above. The two source archives on GitHub are for developers.
-2. Extract the ZIP, move **BloodQuery.app** to **Applications** and open it. The compiled app runs without installing Blood, Python or Homebrew.
+1. On an Apple Silicon Mac (M-series), download the signed DMG above. The two source archives on GitHub are for developers.
+2. Open the DMG, drag **BloodQuery.app** to **Applications**, eject the disk image and open the installed app. The compiled app runs without installing Blood, Python or Homebrew.
 3. Start with the built-in SQLite demo. Select **projects**, click a name, edit it and press **Save**. The demo resets when you quit.
 4. To keep changes, open **+ Connection** and choose **New SQLite file** or **SQLite** for an existing database. For remote connections, see the [driver guide](docs/drivers.md).
 
@@ -165,4 +161,4 @@ The vector logo is in [docs/brand/bloodquery.svg](docs/brand/bloodquery.svg). Th
 
 Run `sh scripts/release-macos.sh --dry-run` to test packaging and local signing without contacting Apple. For distribution, install a Developer ID Application identity with its private key in the login keychain and run `xcrun notarytool store-credentials BloodQuery` interactively. Keep credentials outside this repository. Set `BQ_NOTARY_PROFILE` to select another keychain profile or `BQ_SIGN_ID` to select a specific Developer ID Application fingerprint.
 
-Run `sh scripts/release-macos.sh` to sign, notarize, staple and verify an Apple Silicon ZIP under `dist/`. The hardened runtime allows third-party native database libraries via the library validation exception. Use `--publish` to additionally upload the verified ZIP to the existing GitHub release matching the package version. This requires a clean checkout and matching tagged application sources. Copy the SHA-256 value from the local `.sha256` file into the release notes alongside the download link.
+Run `sh scripts/release-macos.sh` to sign, notarize, staple and verify both the Apple Silicon app and its disk image locally. The installer is saved as `dist/v<version>/BloodQuery-macOS-arm64.dmg`. The hardened runtime allows third-party native database libraries via the library validation exception. Use `--publish` to additionally upload the verified DMG to the existing GitHub release matching the package version. This requires a clean checkout and matching tagged application sources. Copy the SHA-256 value from the local `.sha256` file into the release notes alongside the download link.

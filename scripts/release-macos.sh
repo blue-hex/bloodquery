@@ -31,38 +31,69 @@ if [ "${1:-}" = --publish ]; then
     gh release view "v$version" >/dev/null
 fi
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-app="$work/BloodQuery.app"
+mount="$work/mounted"
+cleanup() {
+    if [ -d "$mount/BloodQuery.app" ]; then
+        hdiutil detach "$mount" || return
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+notarize() {
+    xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --output-format plist > "$work/result.plist"
+    plutil -p "$work/result.plist"
+    test "$(plutil -extract status raw "$work/result.plist")" = Accepted
+    xcrun stapler staple "$2"
+    xcrun stapler validate "$2"
+}
+
 blood check
 blood test
+mkdir "$work/image" "$mount"
+app="$work/image/BloodQuery.app"
 BQ_APP_PATH="$app" sh scripts/macos.sh
 test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
-arch=$(lipo -archs "$app/Contents/MacOS/BloodQuery")
-test "$arch" = arm64
+test "$(lipo -archs "$app/Contents/MacOS/BloodQuery")" = arm64
 if [ "${1:-}" = --dry-run ]; then
     codesign -f -s - --options runtime --entitlements scripts/drivers.entitlements "$app"
-    codesign --verify --strict --verbose=2 "$app"
-    echo "Local packaging check only. No Developer ID signature or upload."
+else
+    codesign --force --sign "$identity" --timestamp --options runtime --entitlements scripts/drivers.entitlements "$app"
+    # Submit the app separately so the installed copy also carries its ticket.
+    ditto -c -k --keepParent "$app" "$work/submission.zip"
+    notarize "$work/submission.zip" "$app"
+fi
+codesign --verify --strict --verbose=2 "$app"
+ln -s /Applications "$work/image/Applications"
+name=BloodQuery-macOS-arm64.dmg
+dmg="$work/$name"
+hdiutil create -quiet -volname BloodQuery -srcfolder "$work/image" -format UDZO "$dmg"
+if [ "${1:-}" != --dry-run ]; then
+    codesign --sign "$identity" --timestamp "$dmg"
+    notarize "$dmg" "$dmg"
+    codesign --verify --verbose=2 "$dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+fi
+hdiutil verify "$dmg"
+hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+test "$(readlink "$mount/Applications")" = /Applications
+final="$work/BloodQuery.app"
+ditto "$mount/BloodQuery.app" "$final"
+hdiutil detach "$mount"
+codesign --verify --strict --verbose=2 "$final"
+"$final/Contents/MacOS/BloodQuery" --headless-render "$work/demo.png" --frames 2
+test -s "$work/demo.png"
+if [ "${1:-}" = --dry-run ]; then
+    echo "Local DMG check only. No Developer ID signature or upload."
     exit 0
 fi
-codesign --force --sign "$identity" --timestamp --options runtime --entitlements scripts/drivers.entitlements "$app"
-codesign --verify --strict --verbose=2 "$app"
-ditto -c -k --keepParent "$app" "$work/submission.zip"
-xcrun notarytool submit "$work/submission.zip" --keychain-profile "$profile" --wait --output-format plist > "$work/result.plist"
-plutil -p "$work/result.plist"
-test "$(plutil -extract status raw "$work/result.plist")" = Accepted
-xcrun stapler staple "$app"
-name="BloodQuery-$version-macOS-$arch-notarized.zip"
-mkdir -p dist
-ditto -c -k --keepParent "$app" "$work/$name"
-ditto -xk "$work/$name" "$work/verify"
-final="$work/verify/BloodQuery.app"
-codesign --verify --strict --verbose=2 "$final"
 xcrun stapler validate "$final"
 spctl --assess --type execute --verbose=2 "$final"
-mv "$work/$name" dist/
-(cd dist && shasum -a 256 "$name" > "$name.sha256")
+out="dist/v$version"
+mkdir -p "$out"
+mv "$dmg" "$out/$name"
+(cd "$out" && shasum -a 256 "$name" > "$name.sha256")
 if [ "${1:-}" = --publish ]; then
-    gh release upload "v$version" "dist/$name"
+    gh release upload "v$version" "$out/$name"
 fi
-echo "Verified dist/$name"
+echo "Verified $out/$name"
